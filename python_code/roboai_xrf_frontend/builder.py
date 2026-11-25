@@ -433,8 +433,14 @@ def build_simulation(config: dict, runs_root: str | Path = "runs") -> RoboAiXrfS
     run_name = str(config["run"]["run_name"]).strip()
     if not run_name:
         raise ValueError("Run name cannot be empty.")
+    if run_name in {".", ".."} or "/" in run_name or "\\" in run_name:
+        raise ValueError("Run name must be a single folder name without path separators.")
 
-    run_path = Path(runs_root) / run_name
+    runs_directory = Path(runs_root).resolve()
+    run_path = (runs_directory / run_name).resolve()
+    if not run_path.is_relative_to(runs_directory):
+        raise ValueError("Run directory must remain inside the runs folder.")
+    run_path.mkdir(parents=True, exist_ok=True)
 
     return RoboAiXrfSimulation(
         config=build_configuration(config),

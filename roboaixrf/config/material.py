@@ -1,15 +1,14 @@
-from pydantic import BaseModel,model_validator,ValidationInfo
-
+from pydantic import BaseModel,model_validator,ValidationInfo,Field
+import math
 class Composition(BaseModel):
     element:str 
-    mass_fraction:float 
-
+    mass_fraction: float = Field(gt=0, le=1,allow_inf_nan=False)
 
 class Material(BaseModel):
     material_type:str 
     material_name:str 
     
-    density_g_cm3: float | None = None
+    density_g_cm3: float | None = Field(default=None,gt=0,allow_inf_nan=False)
     compositions: list[Composition] | None = None
     
     
@@ -57,7 +56,7 @@ class Material(BaseModel):
         
         total=sum([i.mass_fraction for i in self.compositions])
         
-        if total != 1.0:
+        if not math.isclose(total,1.0):
             raise ValueError(
                 f"Mass fractions must add up to 1.0, got {total}"
             )

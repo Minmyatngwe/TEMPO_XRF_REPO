@@ -187,6 +187,11 @@ void SimulationConfig::LoadFromJson(const nlohmann::json& jsonConfig)
        
        parseHousingConfig(detectorJson,housingConfig);
 
+       if (!isHousingUse && !detectorInternalMaskConfig.empty()) {
+              G4Exception("SimulationConfig::LoadFromJson", "MasksRequireHousing",
+                     FatalException, "Internal masks require a detector housing.");
+       }
+
 
 
        
@@ -675,11 +680,11 @@ void SimulationConfig::parsePhysicsConfig(const nlohmann::json & physicsJson){
         photoelectricFactor=getRequired<G4double>(physicsJson,"physics","phot_factor","simulationConfig");
         comptFactor=getRequired<G4double>(physicsJson,"physics","compt_factor","simulationConfig");
         rayleighFactor=getRequired<G4double>(physicsJson,"physics","rayl_factor","simulationConfig");
-        electronCut=getRequired<G4double>(physicsJson,"physics","electron_cut","simulationConfig");
+        electronCut=getRequired<G4double>(physicsJson,"physics","electron_cut","simulationConfig")*mm;
 
-        gammaCut=getRequired<G4double>(physicsJson,"physics","gamma_cut","simulationConfig");
-        positronCut=getRequired<G4double>(physicsJson,"physics","positron_cut","simulationConfig");
-        protonCut=getRequired<G4double>(physicsJson,"physics","proton_cut","simulationConfig");
+        gammaCut=getRequired<G4double>(physicsJson,"physics","gamma_cut","simulationConfig")*mm;
+        positronCut=getRequired<G4double>(physicsJson,"physics","positron_cut","simulationConfig")*mm;
+        protonCut=getRequired<G4double>(physicsJson,"physics","proton_cut","simulationConfig")*mm;
 
 
 }

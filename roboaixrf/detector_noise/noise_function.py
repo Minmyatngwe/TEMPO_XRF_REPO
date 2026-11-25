@@ -5,7 +5,7 @@ import pandas as pd
 import uproot 
 import tempfile
 import os 
-
+from numba import njit
 
 def calculate_channel_yield_and_se(
     root_path:str,
@@ -20,6 +20,12 @@ def calculate_channel_yield_and_se(
     
     if beam_on < 2:
         raise ValueError("At least two primary events are required.")
+    if not np.isfinite(detector_gain) or detector_gain <= 0:
+        raise ValueError("detector_gain must be finite and positive.")
+    if mca_channel <= 0 or chunk_size <= 0 or number_of_buckets <= 0:
+        raise ValueError("Channel, chunk and bucket counts must be positive.")
+    if not np.isfinite(offset_min_energy) or not np.isfinite(offset_max_energy) or offset_max_energy <= offset_min_energy:
+        raise ValueError("Energy limits must be finite and increasing.")
     
     
     sum_x=np.zeros(mca_channel,dtype=np.float64)
@@ -38,11 +44,12 @@ def calculate_channel_yield_and_se(
             for i in range(number_of_buckets)
         ]
         
+        bucket_files=[]
         try:
             bucket_files=[open(path,"wb")for path in bucket_paths ]
             
             
-            with uproot.open(f"{root_path}:MyTree") as tree:
+            with uproot.open(f"{root_path}:MyTree", handler=uproot.source.file.MultithreadedFileSource) as tree:
                 for arrays in(
                     tree.iterate(
                     expressions=["EventId","Energy", "Weight"],
@@ -54,6 +61,10 @@ def calculate_channel_yield_and_se(
                     event_id=arrays['EventId']
                     energy=arrays["Energy"]
                     weight=arrays['Weight']
+                    if np.any(event_id < 0) or np.any(event_id >= beam_on):
+                        raise ValueError("ROOT EventId outside range 0..beam_on-1.")
+                    if not np.all(np.isfinite(energy)) or not np.all(np.isfinite(weight)) or np.any(weight < 0):
+                        raise ValueError("ROOT energies and weights must be finite; weights must be nonnegative.")
                     
                     valid_mask=((energy>=offset_min_energy)&(energy<offset_max_energy))
                     filter_energy=energy[valid_mask]
@@ -183,18 +194,11 @@ def calculate_channel_yield_and_se(
         / (beam_on * (beam_on - 1.0))
     )
     return channel_yield,channel_se,spectrum_yield,spectrum_se
-
-        
-        
-        
-        
-    
-
     
 
 
 
-
+@njit
 def calculate_electronic_noise_var(
     fwhm_ev,
     fwhm_energy_kev,
@@ -232,7 +236,7 @@ def calculate_electronic_noise_var(
 
     return electronic_variance_ev2
 
-
+@njit
 def broaden_energy(
     measured_energy_kev,
     fwhm_ev,
@@ -254,7 +258,7 @@ def broaden_energy(
         pair_creation_energy_ev=pair_creation_energy_ev
     )
 
-    energy_kev = np.asarray(measured_energy_kev, dtype=float)
+    energy_kev = np.asarray(measured_energy_kev, dtype=np.float32)
     energy_ev = energy_kev * 1000.0
 
     fano_variance_ev2 = (
@@ -270,11 +274,17 @@ def broaden_energy(
 
     sigma_total_kev = sigma_total_ev / 1000.0
 
-    broadened_energy_kev = np.random.normal(
-        loc=energy_kev,
-        scale=sigma_total_kev
-    )
+    # broadened_energy_kev = np.random.normal(
+    #     loc=energy_kev,
+    #     scale=sigma_total_kev
+    # )
+    broadened_energy_kev = np.empty(energy_kev.size, dtype=np.float64)
 
+    for i in range(energy_kev.size):
+        broadened_energy_kev[i] = np.random.normal(
+            energy_kev[i],
+            sigma_total_kev[i],
+        )
     return broadened_energy_kev
     
     

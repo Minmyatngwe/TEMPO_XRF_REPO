@@ -43,7 +43,9 @@ void PhysicsList::ConstructProcess()
 
     }
     else if(fConfig->fluDatasetName=="RoboAI"){
-        
+        G4Exception("PhysicsList::ConstructProcess", "UnsupportedFluDataset",
+            FatalException,
+            "The RoboAI fluorescence dataset is not implemented. Select ANSTO or Bearden.");
     }
 
     else{

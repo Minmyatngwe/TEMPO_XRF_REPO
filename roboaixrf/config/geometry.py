@@ -1,5 +1,4 @@
-from pydantic import BaseModel,model_validator,ValidationInfo
-
+from pydantic import BaseModel,model_validator,ValidationInfo,Field
 class Geometry(BaseModel):
     #common 
     shape:str
@@ -16,13 +15,13 @@ class Geometry(BaseModel):
         return data
 
     
-    thickness_mm:float|None=None
+    thickness_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
 
     # Circular / cylindrical geometry
     
-    inner_radius_mm:float|None=None
-    outer_radius_mm:float|None=None
-    radius_mm:float|None=None
+    inner_radius_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    outer_radius_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    radius_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
     
     @classmethod
     def circular(cls,radius_mm:float,thickness_mm:float):
@@ -39,8 +38,8 @@ class Geometry(BaseModel):
         )
     
     #Rectangular geometry
-    width_mm:float|None=None
-    height_mm:float|None=None
+    width_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    height_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
     
     @classmethod
     def rectangular(cls,width_mm:float,height_mm:float,thickness_mm:float):
@@ -58,17 +57,16 @@ class Geometry(BaseModel):
 
     
     #Aperture information
-    aperture_shape: str | None = None    
-
-    aperture_radius_mm:float|None=None
-    aperture_width_mm:float|None=None
-    aperture_height_mm:float|None=None
     
+    aperture_shape: str | None =None 
+    aperture_radius_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    aperture_width_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    aperture_height_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
     
     #Rectangular collimator outer dimensions
-    outer_width_mm:float|None=None
-    outer_height_mm:float|None=None
-    length_mm:float|None=None
+    outer_width_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    outer_height_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    length_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
     @classmethod
     def rectangular_aperture(cls,aperture_width_mm:float,aperture_height_mm:float,
                                           outer_width_mm:float,outer_height_mm:float,
@@ -76,7 +74,7 @@ class Geometry(BaseModel):
         
         if aperture_height_mm>=outer_height_mm or aperture_width_mm>=outer_width_mm:
             measure="height" if aperture_height_mm>=outer_height_mm else "width"
-            raise   ValueError(f"Aperture {measure} canot be greater than or equal outer {measure} ")
+            raise   ValueError(f"Aperture {measure} cannot be greater than or equal outer {measure} ")
         return cls.model_validate(
             {    "shape": "Rectangular aperture",
                 "aperture_shape":"Rectangular",
@@ -107,9 +105,9 @@ class Geometry(BaseModel):
         )
 
     # Detector housing gaps and wall
-    detector_clearance_mm:float|None=None
-    housing_wall_thickness_mm:float|None=None
-    cavity_wall_thickness_mm:float|None=None
+    detector_clearance_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    housing_wall_thickness_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
+    cavity_wall_thickness_mm:float|None=Field(default=None,gt=0,allow_inf_nan=False)
     
     @classmethod
     def detector_housing_circular_aperture(
@@ -118,7 +116,7 @@ class Geometry(BaseModel):
         detector_clearance_mm:float,
         housing_wall_thickness_mm:float,
         cavity_wall_thickness_mm:float
-    ):
+    ):  
         return cls.model_validate(
             
             {   
@@ -176,7 +174,7 @@ class Geometry(BaseModel):
             return (
                 f"Geometry("
                 f"shape=Circular, "
-                f"radius_mm={self.outer_radius_mm}, "
+                f"radius_mm={self.radius_mm}, "
                 f"thickness_mm={self.thickness_mm}"
                 f")"
             )
@@ -214,12 +212,9 @@ class Geometry(BaseModel):
                     f"shape=Detector housing, "
                     f"aperture_shape=Circular, "
                     f"aperture_radius_mm={self.aperture_radius_mm}, "
-                    f"side_gap_mm={self.side_gap_mm}, "
-                    f"front_gap_mm={self.front_gap_mm}, "
-                    f"back_gap_mm={self.back_gap_mm}, "
-                    f"wall_thickness_mm={self.wall_thickness_mm}"
+                    f"detector_clearance_mm={self.detector_clearance_mm}, "
+                    f"housing_wall_thickness_mm={self.housing_wall_thickness_mm}, "
                     f"cavity_wall_thickness_mm={self.cavity_wall_thickness_mm}"
-
                     f")"
                 )
 
@@ -230,10 +225,8 @@ class Geometry(BaseModel):
                     f"aperture_shape=Rectangular, "
                     f"aperture_width_mm={self.aperture_width_mm}, "
                     f"aperture_height_mm={self.aperture_height_mm}, "
-                    f"side_gap_mm={self.side_gap_mm}, "
-                    f"front_gap_mm={self.front_gap_mm}, "
-                    f"back_gap_mm={self.back_gap_mm}, "
-                    f"wall_thickness_mm={self.wall_thickness_mm}"
+                    f"detector_clearance_mm={self.detector_clearance_mm}, "
+                    f"housing_wall_thickness_mm={self.housing_wall_thickness_mm}, "
                     f"cavity_wall_thickness_mm={self.cavity_wall_thickness_mm}"
                     f")"
                 )

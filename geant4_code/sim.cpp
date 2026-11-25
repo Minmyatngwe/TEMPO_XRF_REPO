@@ -12,6 +12,11 @@
 #include <filesystem>
 int main(int argc,char **argv){
 
+    if (argc != 2 && argc != 3) {
+        G4cerr << "Usage: " << argv[0]
+            << " <config.json> [macro.mac]" << G4endl;
+        return 1;
+    }
     #ifdef G4MULTITHREADED
         G4MTRunManager *manager=new G4MTRunManager();
     
@@ -19,9 +24,6 @@ int main(int argc,char **argv){
         G4RunManager *manager=new G4RunManager();
     
     #endif 
-
-
-
 
 
     std::string configJsonPath=argv[1];
@@ -48,28 +50,27 @@ int main(int argc,char **argv){
 
     manager->SetUserInitialization(new PhysicsList(config));
     manager->SetUserInitialization(new ActionInitialization(&config));
-    G4cout << "BEFORE INITIALIZE" << G4endl;
-
-
-    G4cout << "AFTER INITIALIZE" << G4endl;
-    G4cout << "PROGRAM END - NO BEAMON CALLED" << G4endl;    
     G4UImanager * uiManager=G4UImanager::GetUIpointer();
+    G4int status = 0;
 
-    if(argc==3){
-    
-        G4String command="/control/execute ";
-        uiManager->ApplyCommand(command+argv[2]);
+    if (argc == 3) {
+        G4String command = "/control/execute ";
+        status = uiManager->ApplyCommand(command + argv[2]);
 
+        if (status != 0) {
+            G4cerr << "Error executing macro file: " << argv[2]
+                << " (status " << status << ")" << G4endl;
+        }
     }
-    else if(argc==2){
-            manager->Initialize();
-            manager->BeamOn(1000);
-
+    else {
+        G4cerr << "No macro supplied: running 1000 gamma events with the GPS default energy. "
+               << "Supply a macro to configure the X-ray energy spectrum." << G4endl;
+        manager->Initialize();
+        manager->BeamOn(1000);
     }
 
     delete manager;
 
-    return 0;
-
+    return status == 0 ? 0 : 1;
 
 }

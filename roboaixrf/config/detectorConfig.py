@@ -1,4 +1,4 @@
-from pydantic import BaseModel,model_validator,ConfigDict,validate_call
+from pydantic import BaseModel,model_validator,ConfigDict,validate_call,Field
 from .geometry import Geometry
 from .placement import Placement
 from .material import Material
@@ -45,11 +45,11 @@ class Detector(BaseModel):
     geometry:Geometry
     placement:Placement
     material:Material
-    detector_filters:list[Filter]|None=[]
+    detector_filters:list[Filter]=Field(default_factory=list)
     housing:Housing|None=None
-    internal_masks:list[Internal_mask]|None=[]
+    internal_masks:list[Internal_mask]=Field(default_factory=list)
     
-    detector_collimators:list[Collimator]|None=[]
+    detector_collimators:list[Collimator]=Field(default_factory=list)
     model_config = ConfigDict(validate_assignment=True)
 
     @model_validator(mode="after")
@@ -84,7 +84,7 @@ class Detector(BaseModel):
     def add_internal_mask(self,internal_mask:Internal_mask):
         
         if self.housing is None:
-            raise ValueError("Internal mask canot be used without using housing")
+            raise ValueError("Internal mask cannot be used without using housing")
         
         self.internal_masks.append(internal_mask)
         

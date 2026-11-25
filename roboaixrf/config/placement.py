@@ -180,7 +180,7 @@ class Placement(BaseModel):
                     distance_mm=distance_mm
                     
                 ),
-                "Orientation":Orientation(
+                "orientation":Orientation(
                     mode="inherient"
                 )
             },

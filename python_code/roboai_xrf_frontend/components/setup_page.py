@@ -21,9 +21,7 @@ from state import (
 def render_setup_page():
     cfg = st.session_state.ui_config
 
-    # ==========================================================
     # PAGE HEADER
-    # ==========================================================
 
     page_header(
         "Simulation setup",
@@ -32,9 +30,7 @@ def render_setup_page():
         "directly from any material selector.",
     )
 
-    # ==========================================================
     # ACTIVE CONFIGURATION
-    # ==========================================================
 
     loaded_name = st.session_state.get(
         "loaded_config_name"
@@ -52,9 +48,7 @@ def render_setup_page():
             "existing config.json."
         )
 
-    # ==========================================================
     # IMPORT EXISTING CONFIGURATION
-    # ==========================================================
 
     with st.expander(
         "Import existing configuration",
@@ -161,9 +155,7 @@ def render_setup_page():
                     f"Configuration rejected: {exc}"
                 )
 
-    # ==========================================================
     # VIEW CURRENT IMPORTED FILE
-    # ==========================================================
 
     active_raw_config = st.session_state.get(
         "uploaded_config_raw"
@@ -183,9 +175,7 @@ def render_setup_page():
     # Uploading a configuration may replace ui_config.
     cfg = st.session_state.ui_config
 
-    # ==========================================================
     # SETUP TABS
-    # ==========================================================
 
     tab_world, tab_sample = st.tabs(
         [
@@ -194,9 +184,7 @@ def render_setup_page():
         ]
     )
 
-    # ==========================================================
     # WORLD
-    # ==========================================================
 
     with tab_world:
         world = cfg["world"]
@@ -267,9 +255,7 @@ def render_setup_page():
                 "World saved."
             )
 
-    # ==========================================================
     # SAMPLE
-    # ==========================================================
 
     with tab_sample:
         sample = cfg["sample"]
@@ -316,9 +302,7 @@ def render_setup_page():
             default_geant4="G4_Fe",
         )
 
-        # ======================================================
         # RECTANGULAR SAMPLE
-        # ======================================================
 
         if shape == "Rectangular":
             c1, c2, c3 = st.columns(3)
@@ -362,9 +346,7 @@ def render_setup_page():
                 5.0,
             )
 
-        # ======================================================
         # CIRCULAR SAMPLE
-        # ======================================================
 
         else:
             c1, c2 = st.columns(2)
@@ -402,9 +384,7 @@ def render_setup_page():
                 10.0,
             )
 
-        # ======================================================
         # SAVE SAMPLE
-        # ======================================================
 
         if st.button(
             "Save sample",

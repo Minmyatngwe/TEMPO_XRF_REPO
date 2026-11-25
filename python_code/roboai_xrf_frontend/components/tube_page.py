@@ -37,9 +37,7 @@ def render_tube_page():
     )
 
     with tab_basic:
-        # ==========================================================
         # SPECTRUM SOURCE
-        # ==========================================================
 
         saved_source_mode = tube.get("source_mode", "spekpy")
 
@@ -341,9 +339,7 @@ def render_tube_page():
                     invalidate_simulation()
                     st.success("Tube saved.")
 
-        # ==========================================================
         # SPECTRUM PREVIEW
-        # ==========================================================
 
         st.divider()
 
@@ -481,9 +477,7 @@ def render_tube_page():
             "Physical filters placed in front of the tube window."
         )
 
-        # ==========================================================
         # FILTER LIST
-        # ==========================================================
 
         rows = records_editor(
             "Tube Geant4 filters",
@@ -519,9 +513,7 @@ def render_tube_page():
         custom_material = None
         material_valid = True
 
-        # ==========================================================
         # SELECTED FILTER EDITOR
-        # ==========================================================
 
         if filter_rows:
 
@@ -550,9 +542,7 @@ def render_tube_page():
 
             st.markdown("### Filter geometry")
 
-            # ======================================================
             # SHAPE
-            # ======================================================
 
             shape_options = [
                 "Circular",
@@ -579,9 +569,7 @@ def render_tube_page():
                 ),
             )
 
-            # ======================================================
             # CIRCULAR
-            # ======================================================
 
             if shape == "Circular":
 
@@ -646,9 +634,7 @@ def render_tube_page():
                     0.0,
                 )
 
-            # ======================================================
             # RECTANGULAR
-            # ======================================================
 
             else:
 
@@ -726,9 +712,7 @@ def render_tube_page():
                     0.0,
                 )
 
-            # ======================================================
             # MATERIAL
-            # ======================================================
 
             st.divider()
 
@@ -763,9 +747,7 @@ def render_tube_page():
                 "Add a filter row above first."
             )
 
-        # ==========================================================
         # SAVE
-        # ==========================================================
 
         if st.button(
             "Save tube Geant4 filters",

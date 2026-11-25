@@ -72,9 +72,7 @@ def clean_records(
     return cleaned
 
 
-# ==========================================================
 # CUSTOM MATERIAL HELPERS
-# ==========================================================
 
 
 def _composition_to_dataframe(
@@ -683,9 +681,7 @@ def material_input(
         key=f"{key}_type",
     )
 
-    # ==========================================================
     # GEANT4 MATERIAL
-    # ==========================================================
 
     if material_type == "Geant4":
         if current_material.startswith("G4_"):

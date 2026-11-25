@@ -13,12 +13,12 @@ class Physics(BaseModel):
     
     maximum_energy:float=1000
     
-    phot_factor:int=100
-    compt_factor:int=100
-    rayl_factor:int=100
+    phot_factor:int=10
+    compt_factor:int=10
+    rayl_factor:int=10
     
-    electron_cut:float=0.01
+    electron_cut:float=0.1
     gamma_cut:float=0.01
-    positron_cut:float=0.01
-    proton_cut:float=0.01 
+    positron_cut:float=0.1
+    proton_cut:float=0.1 
     

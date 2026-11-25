@@ -164,6 +164,21 @@ def update_geant4_process_state():
         return "running"
 
     st.session_state.geant4_running = False
+    simulation = st.session_state.get("simulation")
+    root_file = (
+        simulation.config_path / "simulation.root"
+        if simulation is not None else None
+    )
+    complete = (
+        return_code == 0
+        and not st.session_state.get("geant4_stopped", False)
+        and root_file is not None
+        and root_file.is_file()
+    )
+    st.session_state.run_complete = complete
+    st.session_state.last_root_file = str(root_file) if complete else None
+    if not complete:
+        st.session_state.noise_result = None
     st.session_state.geant4_process = None
     return return_code
 
@@ -410,10 +425,6 @@ def _convert_roboaixrf_config(source: dict) -> dict:
     tube.update(
         {
             "name": str(tube_src["name"]),
-            "current_ma": float(tube_src["current_ma"]),
-            "voltage_kv": float(tube_src["voltage_kv"]),
-            "anode_angle_deg": float(tube_src["anode_angle_deg"]),
-            "anode_symbol": str(tube_src["anode_symbol"]),
             "focal_spot_diameter_mm": float(
                 tube_src["focal_spot_diameter_mm"]
             ),
@@ -427,6 +438,24 @@ def _convert_roboaixrf_config(source: dict) -> dict:
             "target_thickness_um": float(tube_src["target_thickness_um"]),
         }
     )
+
+    if tube_src.get("is_spekpy_tube", True):
+        tube.update(
+            source_mode="spekpy",
+            current_ma=float(tube_src["current_ma"]),
+            voltage_kv=float(tube_src["voltage_kv"]),
+            anode_angle_deg=float(tube_src["anode_angle_deg"]),
+            anode_symbol=str(tube_src["anode_symbol"]),
+        )
+    else:
+        from pathlib import Path
+
+        spectrum_path = tube_src["spectrum_file_path"]
+        tube.update(
+            source_mode="file",
+            spectrum_file_path=spectrum_path,
+            spectrum_file_name=Path(spectrum_path).name,
+        )
 
     tube_placement = tube_src["placement"]
 

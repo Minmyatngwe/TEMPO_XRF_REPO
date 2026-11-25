@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 import time
 
 import streamlit as st
 import streamlit.components.v1 as components
 
 from builder import build_simulation
+
+REPO_PATH = Path(__file__).resolve().parents[3]
+if str(REPO_PATH) not in sys.path:
+    sys.path.append(str(REPO_PATH))
+
+from cluster_jobs.cluster_config import discover_nodes
 from components.common import page_header
 from state import (
     configuration_fingerprint,
@@ -27,6 +34,12 @@ def _simulation_is_current() -> bool:
             st.session_state.ui_config
         )
     )
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _cluster_inventory() -> tuple[tuple[str, ...], str, str | None]:
+    inventory = discover_nodes()
+    return inventory.nodes, inventory.source, inventory.warning
 
 
 def _finalize_finished_process() -> None:
@@ -49,9 +62,7 @@ def _finalize_finished_process() -> None:
     st.session_state.geant4_running = False
     st.session_state.geant4_process = None
 
-    # ------------------------------------------------------
     # FAILED
-    # ------------------------------------------------------
 
     if return_code != 0:
 
@@ -64,9 +75,7 @@ def _finalize_finished_process() -> None:
 
         return
 
-    # ------------------------------------------------------
     # SUCCESS
-    # ------------------------------------------------------
 
     sim = st.session_state.get(
         "simulation"
@@ -101,9 +110,7 @@ def _finalize_finished_process() -> None:
 
         return
 
-    # ------------------------------------------------------
     # COMPLETE
-    # ------------------------------------------------------
 
     st.session_state.run_complete = True
     st.session_state.last_root_file = str(
@@ -120,26 +127,19 @@ def _running_simulation_panel():
     )
 
     if process is None:
+        st.info("No simulation process found.")
         return
-
 
     if sim is None:
-        st.warning("No simulation object")
+        st.warning("No simulation object.")
         return
-    if sim.run_total > 0:
-        percent = min(
-            100,
-            int(
-                sim.run_progress
-                / sim.run_total
-                * 100
-            ),
-        )
+    if sim._tqdm_output =="":
+        return 
+    current_percentage=sim._tqdm_output/sim._total_run
 
-        st.progress(
-            percent / 100,
-            text=f"Geant4: {percent}%",
-        )
+
+
+    st.progress(current_percentage, text=f"Geant4: {int(current_percentage*100)}%")
     if process.poll() is None:
 
         if st.button(
@@ -179,12 +179,17 @@ def render_run_page():
         )
 
         threads = c2.number_input(
-            "Threads",
+            "Workers per node",
             min_value=1,
+            max_value=80,
             value=int(
                 run["number_of_thread"]
             ),
             step=1,
+            help=(
+                "Use 40 for one worker per physical core or 80 to use both "
+                "hardware threads on each core. Benchmark both for throughput."
+            ),
         )
 
         c1, c2 = st.columns(2)
@@ -199,15 +204,15 @@ def render_run_page():
             format="%d",
         )
 
-        print_display = c2.number_input(
-            "Print progress every",
-            min_value=1,
-            value=int(
-                run["print_display"]
-            ),
-            step=1000,
-            format="%d",
-        )
+        # print_display = c2.number_input(
+        #     "Print progress every",
+        #     min_value=1,
+        #     value=int(
+        #         run["print_display"]
+        #     ),
+        #     step=1000,
+        #     format="%d",
+        # )
 
         c1, c2 = st.columns(2)
 
@@ -239,9 +244,9 @@ def render_run_page():
                     "number_of_thread": int(
                         threads
                     ),
-                    "print_display": int(
-                        print_display
-                    ),
+                    # "print_display": int(
+                    #     print_display
+                    # ),
                     "vis_beam_on": int(
                         vis_beam
                     ),
@@ -254,6 +259,41 @@ def render_run_page():
             st.success(
                 "Run settings saved."
             )
+
+    st.divider()
+
+    node_options, inventory_source, inventory_warning = _cluster_inventory()
+    execution_mode = st.radio(
+        "Cluster execution",
+        options=("Single node", "Distributed"),
+        horizontal=True,
+        key="cluster_execution_mode",
+    )
+    if execution_mode == "Single node":
+        selected_nodes = [
+            st.selectbox(
+                "Compute node",
+                options=node_options,
+                key="single_cluster_node",
+            )
+        ]
+    else:
+        selected_nodes = st.multiselect(
+            "Compute nodes",
+            options=node_options,
+            default=list(node_options),
+            key="distributed_cluster_nodes",
+            help=(
+                "One concurrent shard is assigned to each selected node. "
+                "The list is refreshed from Slurm, so newly added nodes appear here."
+            ),
+        )
+    st.caption(
+        f"Node inventory: {inventory_source}. "
+        f"Workers per selected node: {int(run['number_of_thread'])}."
+    )
+    if inventory_warning:
+        st.caption(inventory_warning)
 
     st.divider()
 
@@ -318,6 +358,8 @@ def render_run_page():
                 simulation = build_simulation(cfg)
 
                 simulation.compile()
+                
+                print("config path",simulation.config_path)
 
             st.session_state.simulation = simulation
 
@@ -400,9 +442,7 @@ def render_run_page():
 
         except Exception as exc:
             st.exception(exc)
-    # ----------------------------------------------------------
     # PERSISTENT VISUALIZATION LINK
-    # ----------------------------------------------------------
 
     viewer_url = st.session_state.get(
         "viewer_url"
@@ -422,9 +462,7 @@ def render_run_page():
             width="stretch",
         )
 
-    # ----------------------------------------------------------
     # 3. RUN GEANT4
-    # ----------------------------------------------------------
 
     if run_clicked:
 
@@ -436,11 +474,15 @@ def render_run_page():
                 run["beam_on"]
             )
 
+            if not selected_nodes:
+                raise ValueError("Select at least one compute node.")
+
             process = sim.start_run(
                 beam_on=selected_beam_on,
                 number_of_thread=int(
                     run["number_of_thread"]
                 ),
+                cluster_nodes=selected_nodes,
             )
             st.session_state.geant4_started_at = time.time()
 
@@ -469,10 +511,8 @@ def render_run_page():
 
             st.exception(exc)
 
-    # ==========================================================
     # LIVE / FINISHED SIMULATION STATUS
     # FULL WIDTH because this is NOT inside c3
-    # ==========================================================
 
     if st.session_state.get(
         "geant4_process"
@@ -515,9 +555,7 @@ def render_run_page():
 
     st.divider()
 
-    # ==========================================================
     # GENERATED CONFIGURATION
-    # ==========================================================
 
     st.subheader(
         "Generated configuration"

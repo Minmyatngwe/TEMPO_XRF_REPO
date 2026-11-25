@@ -183,11 +183,6 @@ std::pair<G4ThreeVector,ComponentRotation> BuildHelper::BuildPlacement(Component
             );
         }
 
-
-        G4double distance=parentComponent->distance-GetComponentAxialThickness(*parentComponent)/2-component.distanceFromReferenceSurface-GetComponentAxialThickness(component)/2;
-
-        component.position=CalculatePositionFromSphericalCoordinates(distance,parentComponent->azimuthAngle,parentComponent->elevationAngle);
-        
         if (parentComponent->rotation.rotMatrix == nullptr) {
 
             G4String errorMsg =
@@ -205,6 +200,13 @@ std::pair<G4ThreeVector,ComponentRotation> BuildHelper::BuildPlacement(Component
                 errorMsg.c_str()
             );
         }
+
+        // G4double distance=parentComponent->distance-GetComponentAxialThickness(*parentComponent)/2-component.distanceFromReferenceSurface-GetComponentAxialThickness(component)/2;
+        const G4double offset =GetComponentAxialThickness(*parentComponent) / 2+ component.distanceFromReferenceSurface+ GetComponentAxialThickness(component) / 2;
+
+        component.position =parentComponent->position+ parentComponent->rotation.localZAxis * offset;
+        // component.position=CalculatePositionFromSphericalCoordinates(distance,parentComponent->azimuthAngle,parentComponent->elevationAngle);
+        
         component.azimuthAngle =parentComponent->azimuthAngle;
 
         component.elevationAngle =parentComponent->elevationAngle;
@@ -277,6 +279,11 @@ ComponentRotation BuildHelper::CalculateRotation(G4String orientationType,
         rotMatrix->rotateY(yRotation);
         rotMatrix->rotateZ(zRotation);
         rotation.rotMatrix=rotMatrix;
+        const G4RotationMatrix localToWorld = rotMatrix->inverse();
+
+        rotation.localXAxis =localToWorld * G4ThreeVector(1, 0, 0);
+        rotation.localYAxis =localToWorld * G4ThreeVector(0, 1, 0);
+        rotation.localZAxis =localToWorld * G4ThreeVector(0, 0, 1);
 
     }
     else {

@@ -5,9 +5,7 @@ import streamlit as st
 from components.common import page_header
 
 
-# ==========================================================
 # DOCUMENTATION HELPERS
-# ==========================================================
 
 def _parameter(
     name: str,
@@ -74,17 +72,13 @@ def render_docs_page():
         ]
     )
 
-    # ======================================================
     # SETUP
-    # ======================================================
 
     with tab_setup:
 
         st.header("Setup")
 
-        # ------------------------------------------------------
         # WORLD
-        # ------------------------------------------------------
 
         _group("WORLD")
 
@@ -115,9 +109,7 @@ def render_docs_page():
             "Increase it if any geometry extends outside the current world.",
         )
 
-        # ------------------------------------------------------
         # CUSTOM MATERIALS
-        # ------------------------------------------------------
 
         _group("CUSTOM MATERIALS")
 
@@ -143,9 +135,7 @@ def render_docs_page():
             "Change it to represent the composition of the real alloy or material.",
         )
 
-        # ------------------------------------------------------
         # SAMPLE
-        # ------------------------------------------------------
 
         _group("SAMPLE")
 
@@ -193,9 +183,7 @@ def render_docs_page():
             "X-ray production and self-absorption.",
         )
 
-    # ======================================================
     # X-RAY TUBE
-    # ======================================================
 
     with tab_tube:
 
@@ -341,9 +329,7 @@ def render_docs_page():
             "Use the real filter thickness.",
         )
 
-        # ------------------------------------------------------
         # GEANT4 TUBE FILTERS
-        # ------------------------------------------------------
 
         _group("GEANT4 TUBE FILTERS")
 
@@ -391,9 +377,7 @@ def render_docs_page():
             "Use it to reproduce the real order and spacing of filters.",
         )
 
-    # ======================================================
     # DETECTOR
-    # ======================================================
 
     with tab_detector:
 
@@ -527,9 +511,7 @@ def render_docs_page():
             "strongly at low energies.",
         )
 
-        # ------------------------------------------------------
         # INTERNAL MASKS
-        # ------------------------------------------------------
 
         _group("INTERNAL MASKS")
 
@@ -622,9 +604,7 @@ def render_docs_page():
             "Distance of the filter in front of the detector.",
         )
 
-        # ------------------------------------------------------
         # COLLIMATORS
-        # ------------------------------------------------------
 
         _group("DETECTOR COLLIMATORS")
 
@@ -668,9 +648,7 @@ def render_docs_page():
             "Distance between the collimator and the detector.",
         )
 
-    # ======================================================
     # PHYSICS
-    # ======================================================
 
     with tab_physics:
 
@@ -779,9 +757,7 @@ def render_docs_page():
             "Geant4 production-cut setting for protons.",
         )
 
-    # ======================================================
     # BUILD & RUN
-    # ======================================================
 
     with tab_run:
 
@@ -831,9 +807,7 @@ def render_docs_page():
             "used for quantitative statistics.",
         )
 
-    # ======================================================
     # DETECTOR RESPONSE
-    # ======================================================
 
     with tab_response:
 

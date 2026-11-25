@@ -18,6 +18,8 @@ class PrimaryGenerator:public G4VUserPrimaryGeneratorAction{
      private:
         G4GeneralParticleSource *fgun{nullptr};
         SimulationConfig * fConfig{nullptr};
+        G4ThreeVector xAxis;
+        G4ThreeVector yAxis;
 };
 
 #endif 

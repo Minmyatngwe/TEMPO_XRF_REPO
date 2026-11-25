@@ -86,6 +86,7 @@ def get_flu(
 
     # We deliberately keep this at 1 mAs because the normalized spectral
     # shape does not depend on current/time. This makes compile() stable.
+    
     energy_bin_kev, fluence_list = spectrum.get_spectrum(
         z=distance_cm,
         diff=False,

@@ -158,9 +158,7 @@ def render_detector_page():
                 # Keep the old circular value
                 aperture_radius = housing["aperture_radius_mm"]
 
-            # ----------------------------------
             # Housing geometry
-            # ----------------------------------
 
             c1, c2, c3 = st.columns(3)
 
@@ -217,9 +215,7 @@ def render_detector_page():
                 format="%.7f",
             )
 
-            # ----------------------------------
             # Save
-            # ----------------------------------
 
             if st.form_submit_button(
                 "Save housing",
@@ -302,9 +298,7 @@ def render_detector_page():
             if row.get("shape") == "Rectangular"
         ]
 
-        # ==================================
         # Circular filters
-        # ==================================
 
         st.subheader("Circular filters")
 
@@ -319,9 +313,7 @@ def render_detector_page():
             column_config=_circular_filter_columns(),
         )
 
-        # ==================================
         # Rectangular filters
-        # ==================================
 
         st.subheader("Rectangular filters")
 
@@ -336,9 +328,7 @@ def render_detector_page():
             column_config=_rectangular_filter_columns(),
         )
 
-        # ==================================
         # Save
-        # ==================================
 
         if st.button(
             "Save detector filters",
@@ -381,9 +371,7 @@ def render_detector_page():
             if row.get("aperture_shape") == "Rectangular"
         ]
 
-        # ==================================
         # Circular collimators
-        # ==================================
 
         st.subheader("Circular collimators")
 
@@ -407,9 +395,7 @@ def render_detector_page():
             column_config=_rectangular_collimator_columns(),
         )
 
-        # ==================================
         # Save
-        # ==================================
 
         if st.button(
             "Save detector collimators",

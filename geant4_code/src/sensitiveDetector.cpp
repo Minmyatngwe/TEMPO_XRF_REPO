@@ -22,13 +22,13 @@ G4bool SensitiveDetector::ProcessHits(G4Step *step ,G4TouchableHistory *hist){
     G4Track *track=step->GetTrack();
     TrackInformation *info=dynamic_cast<TrackInformation *>(track->GetUserInformation());
 
-    if(info==nullptr || edep<0.0){
+    if(info==nullptr || edep<=0.0){
 
         return false ;
     }
 
     const G4int rootId=info->GetRootId();
-    energyDepositTrackWeight[rootId]=track->GetWeight();
+    energyDepositTrackWeight.emplace(rootId, step->GetPreStepPoint()->GetWeight());
     energyDepositTrackEnergy[rootId]+=edep;
 
     return true ;

@@ -1,10 +1,10 @@
-from pydantic import BaseModel,ConfigDict,validate_call
+from pydantic import BaseModel,ConfigDict,validate_call,Field
 from .placement import Placement
 from .material import Material
 from .filter import Filter,SpekpyFilter
 from .window import TubeWindow
 from pathlib import Path
-
+import numpy as np
 import pandas as pd
 
 
@@ -17,7 +17,7 @@ class TubePlacement(BaseModel):
     ----------
     focal_spot_to_sample_distance_mm : float
         Distance from the X-ray tube focal spot to the sample in millimeters.
-
+    
     tube_window_to_sample_distance_mm : float
         Distance from the tube window to the sample in millimeters.
 
@@ -85,22 +85,22 @@ class XRayTube(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
     tube_window:TubeWindow|None=None
     name:str 
-    tube_filters_geant4:list[Filter]|None=[]
-    tube_filter_spekpy:list[SpekpyFilter]|None=[]
+    tube_filters_geant4:list[Filter]=Field(default_factory=list)
+    tube_filter_spekpy:list[SpekpyFilter]=Field(default_factory=list)
     tube_type:str|None="reflection"
     target_thickness_um:float|None=0
     
     
     placement:Placement
-    current_ma: float | None = None
-    voltage_kv: float | None = None
-    anode_angle_deg: float | None = None
+    current_ma: float | None = Field(default=None,gt=0,allow_inf_nan=False)
+    voltage_kv: float | None = Field(default=None,gt=0,allow_inf_nan=False)
+    anode_angle_deg: float | None = Field(default=None,gt=0,allow_inf_nan=False)
     anode_symbol: str | None = None
 
-    focal_spot_diameter_mm: float
-    tube_window_to_virtual_collimator_distance_mm: float
-    tube_collimator_radius_mm: float
-    tube_window_to_sample_distance_mm: float
+    focal_spot_diameter_mm: float=Field(gt=0,allow_inf_nan=False)
+    tube_window_to_virtual_collimator_distance_mm: float=Field(gt=0,allow_inf_nan=False)
+    tube_collimator_radius_mm: float=Field(gt=0,allow_inf_nan=False)
+    tube_window_to_sample_distance_mm: float=Field(gt=0,allow_inf_nan=False)
 
     spectrum_file_path: str | None = None
     is_spekpy_tube: bool = True
@@ -416,31 +416,24 @@ class XRayTube(BaseModel):
                 "Spectrum must contain at least two valid data points."
             )
 
-        if (df["energy_kev"] <= 0).any():
+        energy_kev = df["energy_kev"].to_numpy(dtype=float)
+        intensity = df["intensity"].to_numpy(dtype=float)
+
+        if not np.all(np.isfinite(energy_kev)):
+            raise ValueError("Spectrum energies must be finite.")
+
+        if not np.all(np.isfinite(intensity)):
+            raise ValueError("Spectrum intensities must be finite.")
+
+        if np.any(energy_kev <= 0):
+            raise ValueError("Spectrum energies must be greater than 0 keV.")
+
+        if np.any(intensity < 0):
+            raise ValueError("Spectrum intensities cannot be negative.")
+
+        if not np.all(np.diff(energy_kev) > 0):
             raise ValueError(
-                "Spectrum energies must be greater than 0 keV."
+                "Spectrum energies must be strictly increasing, with no duplicates."
             )
-
-        if (df["intensity"] < 0).any():
-            raise ValueError(
-                "Spectrum intensities cannot be negative."
-            )
-
-        if not df["energy_kev"].is_monotonic_increasing:
-            raise ValueError(
-                "Spectrum energies must be in increasing order."
-            )
-
-        energy_kev = df[
-            "energy_kev"
-        ].to_numpy(
-            dtype=float
-        )
-
-        intensity = df[
-            "intensity"
-        ].to_numpy(
-            dtype=float
-        )
 
         return energy_kev, intensity

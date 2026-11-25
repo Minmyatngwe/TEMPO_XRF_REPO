@@ -74,6 +74,7 @@ G4VPhysicalVolume * DetectorConstruction::Construct () {
         );
     }
     fConfig->virtualTubeCollimatorPosition=CalculatePositionFromSphericalCoordinates(distanceFromTubeToCollimator,fConfig->tubeConfig.azimuthAngle,fConfig->tubeConfig.elevationAngle);
+    fConfig->virtualTubeCollimatorArea=CLHEP::pi*fConfig->tubeCollimatorRadius*fConfig->tubeCollimatorRadius;
     
     //detector 
     auto& detectorConfig=fConfig->detectorConfig;
@@ -244,12 +245,35 @@ G4VPhysicalVolume * DetectorConstruction::Construct () {
 
     //detector filter
 
+    // External components use a gap measured from the active detector surface.
+    // With housing, that gap must also clear the housing and its window.
+    auto validateExternalGap = [&](const ComponentConfig& component) {
+        const G4double minimumGap = fConfig->isHousingUse
+            ? fConfig->housingConfig.detectorClearance
+                + fConfig->housingConfig.housingCavityWallThickness
+                + fConfig->housingConfig.housingWallThickness
+                + fConfig->housingConfig.window_thickness_mm
+            : 0.0;
+        if (component.distanceFromReferenceSurface < minimumGap) {
+            G4ExceptionDescription msg;
+            msg << "External component '" << component.name
+                << "' needs a gap from the detector surface of at least "
+                << minimumGap / mm << " mm; configured gap is "
+                << component.distanceFromReferenceSurface / mm
+                << " mm. Use internal_masks for components inside the housing.";
+            G4Exception("DetectorConstruction::Construct", "InvalidExternalGap",
+                FatalException, msg);
+        }
+    };
+
     for(auto & component:fConfig->detectorFilterConfig){
+        validateExternalGap(component);
         BuildComponent(component,*fConfig,worldLogic,physplacementIndex,&detectorConfig);
 
     }
     //detector collimator
     for(auto& collimator:fConfig->detectorCollimatorConfig){
+        validateExternalGap(collimator);
         BuildComponent(collimator,*fConfig,worldLogic,physplacementIndex,&detectorConfig);
 
 

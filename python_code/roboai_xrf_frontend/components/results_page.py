@@ -199,6 +199,7 @@ def render_results_page():
         )
 
     if submitted:
+        st.session_state.noise_result = None
         noise.update(
             {
                 "current_ma": current,
@@ -254,7 +255,7 @@ def render_results_page():
     sim = st.session_state.simulation
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Beam-on", f"{sim.beam_on:,}")
-    c2.metric("Exposure", f"{sim.last_mas:,.3f} mAs")
+    c2.metric("Exposure", f"{sim.last_mas:,.3f} mAs" if sim.last_mas is not None else "—")
     c3.metric(
         "Incident photons",
         f"{sim.last_incident_photons:,.3e}"

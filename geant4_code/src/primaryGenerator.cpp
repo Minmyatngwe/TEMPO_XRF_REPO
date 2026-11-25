@@ -1,5 +1,6 @@
 #include "primaryGenerator.hh"
 #include "G4ThreeVector.hh"
+#include "G4Gamma.hh"
 #include "G4AnalysisManager.hh"
 #include "G4PhysicalConstants.hh"
 #include "Randomize.hh"
@@ -8,6 +9,7 @@
 PrimaryGenerator::PrimaryGenerator(SimulationConfig & config):fConfig(&config){
 
     fgun=new G4GeneralParticleSource();
+    fgun->SetParticleDefinition(G4Gamma::GammaDefinition());
     auto *source=fgun->GetCurrentSource();
     auto * posDist=source->GetPosDist();
 
@@ -24,12 +26,10 @@ PrimaryGenerator::PrimaryGenerator(SimulationConfig & config):fConfig(&config){
         helperVector=G4ThreeVector(1,0,0);
     }
 
-    G4ThreeVector xAxis=helperVector.cross(normal).unit();
-    G4ThreeVector yAxis=helperVector.cross(xAxis).unit();
+    xAxis=helperVector.cross(normal).unit();
+    yAxis=normal.cross(xAxis).unit();
     posDist->SetPosRot1(xAxis);
     posDist->SetPosRot2(yAxis);
-    G4double radius=fConfig->tubeCollimatorRadius;
-    fConfig->virtualTubeCollimatorArea=CLHEP::pi*radius*radius;  
 
     G4cout<<"Source position "<<fConfig->sourcePosition<<G4endl;
     G4cout<<"Virtual tube collimator position "<<fConfig->virtualTubeCollimatorPosition<<G4endl;
@@ -47,12 +47,11 @@ void PrimaryGenerator::GeneratePrimaries(G4Event *event){
 
     G4double randomNumber=fConfig->tubeCollimatorRadius*std::sqrt(G4UniformRand());
     G4double randomAngle=2*CLHEP::pi*G4UniformRand();
-    G4ThreeVector randomBeamPointOnCollimator(
-        randomNumber*std::sin(randomAngle),
-        randomNumber*std::cos(randomAngle),0);
-    
-    G4ThreeVector randomEndingPoint(fConfig->virtualTubeCollimatorPosition+randomBeamPointOnCollimator);
+    G4ThreeVector randomBeamPointOnCollimator =
+        randomNumber * std::sin(randomAngle) * xAxis +
+        randomNumber * std::cos(randomAngle) * yAxis;
 
+    G4ThreeVector randomEndingPoint =fConfig->virtualTubeCollimatorPosition + randomBeamPointOnCollimator;
     fgun->GeneratePrimaryVertex(event);
     G4PrimaryVertex* vertex = event->GetPrimaryVertex(0);
     G4PrimaryParticle* particle = vertex->GetPrimary(0);

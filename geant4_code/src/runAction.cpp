@@ -1,6 +1,6 @@
 #include "runAction.hh"
 #include "browserTrackExporter.hh"
-
+#include "G4Exception.hh"
 RunAction::RunAction(SimulationConfig & config):fConfig{&config}{
 
 
@@ -23,7 +23,17 @@ RunAction::~RunAction()=default;
 
 void RunAction::BeginOfRunAction(const G4Run *run){
     auto *analysisManager=G4AnalysisManager::Instance();
-    analysisManager->OpenFile(fConfig->parentFilePath+"/simulation.root");
+    if(!analysisManager->OpenFile(fConfig->parentFilePath+"/simulation.root")){
+        G4ExceptionDescription msg;
+        msg << "Cannot open ROOT file for writing: "
+            << fConfig->parentFilePath+"/simulation.root";
+        G4Exception(
+            "RunAction::BeginOfRunAction",
+            "FileOpenError",
+            FatalException,
+            msg
+        );
+    }
 
     if(!G4Threading::IsWorkerThread()){
         BrowserTrackExporter::Instance().Clear();
@@ -35,9 +45,16 @@ void RunAction::BeginOfRunAction(const G4Run *run){
 void RunAction::EndOfRunAction(const G4Run * run){
 
     auto *analysisManager=G4AnalysisManager::Instance();
-    analysisManager->Write();
-    analysisManager->CloseFile();
-
+    const G4bool writeOK = analysisManager->Write();
+    const G4bool closeOK = analysisManager->CloseFile();
+    if (!writeOK || !closeOK) {
+        G4Exception(
+            "RunAction::EndOfRunAction",
+            "RootSaveFailed",
+            FatalException,
+            "Failed to write or close simulation.root."
+        );
+    }
     if(!IsMaster()){
         return;
     }

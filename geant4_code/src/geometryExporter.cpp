@@ -265,10 +265,22 @@ void ExportGeometryForBrowser(
         filename
     );
 
+    if (!file.is_open()) {
+        G4cerr << "Cannot open geometry export file: "
+            << filename << G4endl;
+        return;
+    }
+
+
     file<< output.dump(2);
 
     file.close();
 
+    if (!file) {
+        G4cerr << "Failed to write or close geometry export file: "
+            << filename << G4endl;
+        return;
+    }
 
     G4cout
         << "Browser geometry exported to: "
