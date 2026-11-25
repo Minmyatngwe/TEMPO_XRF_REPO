@@ -1,6 +1,7 @@
 #include "runAction.hh"
 #include "browserTrackExporter.hh"
 #include "G4Exception.hh"
+#include "G4Threading.hh"
 RunAction::RunAction(SimulationConfig & config):fConfig{&config}{
 
 
@@ -37,8 +38,9 @@ void RunAction::BeginOfRunAction(const G4Run *run){
 
     if(!G4Threading::IsWorkerThread()){
         BrowserTrackExporter::Instance().Clear();
-        BrowserTrackExporter::Instance().SetMaxEvents(10);
         
+        BrowserTrackExporter::Instance().SetMaxEvents(0);
+
     }
 }
 

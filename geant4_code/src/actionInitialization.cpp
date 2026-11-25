@@ -3,19 +3,14 @@
 #include "runAction.hh"
 #include "steppingAction.hh"
 
+ActionInitialization::~ActionInitialization() {}
 
-
-ActionInitialization::~ActionInitialization(){}
-
-
-void ActionInitialization::Build()const{
+void ActionInitialization::Build() const {
     SetUserAction(new PrimaryGenerator(*fConfig));
     SetUserAction(new RunAction(*fConfig));
     SetUserAction(new SteppingAction(*fConfig));
-
 }
 
-void ActionInitialization::BuildForMaster()const{
-        SetUserAction(new RunAction(*fConfig));
-
+void ActionInitialization::BuildForMaster() const {
+    SetUserAction(new RunAction(*fConfig));
 }

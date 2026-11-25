@@ -1,0 +1,4 @@
+{
+  "model": {"d_model": 64, "depth": 2, "heads": 4, "ff_multiplier": 2, "patch_size": 16, "dropout": 0.05},
+  "training": {"epochs": 15, "batch_size": 32, "learning_rate": 0.001, "weight_decay": 0.01, "patience": 6, "seed": 42, "amp": false, "presence_weight": 0.05, "relative_weight": 0.005, "fraction_epsilon": 0.001, "threads": 2}
+}

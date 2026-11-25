@@ -1,37 +1,18 @@
 site_name: RoboAI XRF Documentation
 
-repo_url: https://github.com/Minmyatngwe/TEMPO_XRF_REPO
-repo_name: Geant4-Repo
-edit_uri: edit/front/docs/
 theme:
-  name: material
-
-  features:
-    - navigation.sections
-    - navigation.top
-    - navigation.instant
-    - navigation.footer
-    - search.suggest
-    - search.highlight
-    - content.code.copy
-
-plugins:
-  - search
+  name: readthedocs
+  highlightjs: false
 
 markdown_extensions:
-  - toc:
-      permalink: true
-
-  - pymdownx.highlight:
-      anchor_linenums: true
-      line_spans: __span
-      pygments_lang_class: true
-
-  - pymdownx.inlinehilite
-  - pymdownx.superfences
+  - fenced_code
+  - tables
+  - codehilite:
+      guess_lang: false
 
 nav:
   - Home: index.md
+  - Project Report: roboai_project_report/report.md
   - Quick Start: quickstart.md
 
   - Configuration:
@@ -51,3 +32,19 @@ nav:
   - Simulation:
       - Running a Simulation: simulation.md
       - Detector Response and Noise: detector_noise.md
+
+  - Photon Budgets and Campaigns:
+      - Pilot Runs: pilot_runs.md
+      - Photon Budget Prediction: photon_budgets.md
+      - Adaptive Campaign Overview: adaptive_campaign_explained.md
+      - Adaptive Campaign Operations: adaptive_campaign.md
+      - Roihu Campaign Operations: roihu_campaign.md
+
+  - Validation and Results:
+      - Geant4 and Workflow Validation: GEANT4_REVIEW.md
+      - Roihu Performance Comparison: roihu_cpu_comparison.md
+
+  - Deployment:
+      - Cluster Context: CLUSTER_CONTEXT.md
+      - Cluster Implementation and Operations: CLUSTER_IMPLEMENTATION.md
+      - Roihu Setup from Scratch: roihu_setup_from_scratch.md

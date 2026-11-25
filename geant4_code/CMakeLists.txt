@@ -4,7 +4,7 @@ project(XRF_ONLY)
 
 find_package(Geant4 REQUIRED ui_all vis_all)
 find_package(nlohmann_json REQUIRED)
-
+find_package(Threads REQUIRED)
 include(${Geant4_USE_FILE})
 
 # Source files
@@ -33,6 +33,8 @@ target_link_libraries(
     PRIVATE
     ${Geant4_LIBRARIES}
     nlohmann_json::nlohmann_json
+    Threads::Threads
+
 )
 
 file(

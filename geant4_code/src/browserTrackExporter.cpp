@@ -12,6 +12,7 @@
 namespace
 {
     G4Mutex browserTrackMutex = G4MUTEX_INITIALIZER;
+    std::size_t browserPointsAdded = 0;
 }
 
 
@@ -30,6 +31,7 @@ void BrowserTrackExporter::Clear()
     G4AutoLock lock(&browserTrackMutex);
 
     tracks.clear();
+    browserPointsAdded = 0;
 }
 
 void BrowserTrackExporter::SetMaxEvents(G4int value)
@@ -89,6 +91,24 @@ void BrowserTrackExporter::RecordStep(
     )
     {
         data.points.push_back(postPosition);
+        ++browserPointsAdded;
+
+        if (browserPointsAdded == 1 || browserPointsAdded % 10000000 == 0) {
+            std::size_t savedPoints = 0;
+            std::size_t reservedPoints = 0;
+
+            for (const auto& entry : tracks) {
+                savedPoints += entry.second.points.size();
+                reservedPoints += entry.second.points.capacity();
+            }
+
+            const double bytesPerGiB = 1024.0 * 1024.0 * 1024.0;
+            G4cout << "BROWSER_RAM"
+                << " saved_points=" << savedPoints
+                << " used_GiB=" << savedPoints * sizeof(G4ThreeVector) / bytesPerGiB
+                << " reserved_GiB=" << reservedPoints * sizeof(G4ThreeVector) / bytesPerGiB
+                << G4endl;
+        }
     }
 }
 

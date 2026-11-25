@@ -10,6 +10,11 @@
 #include "G4Region.hh"
 #include "G4ProductionCuts.hh"
 #include "G4Exception.hh"
+#include "G4Electron.hh"
+#include "G4ProcessManager.hh"
+#include "G4UserLimits.hh"
+#include "G4UserSpecialCuts.hh"
+#include <cfloat>
 PhysicsList::PhysicsList(SimulationConfig & config):fConfig(&config){
 
     RegisterPhysics(new G4EmStandardPhysics_option4());
@@ -99,6 +104,9 @@ void PhysicsList::ConstructProcess()
     }
 
     G4VModularPhysicsList::ConstructProcess();
+    auto* electronProcesses = G4Electron::ElectronDefinition()->GetProcessManager();
+    electronProcesses->AddDiscreteProcess(new G4UserSpecialCuts());
+
 }
 
 
@@ -149,7 +157,9 @@ void PhysicsList::SetCuts()
     );
 
     sampleRegion->SetProductionCuts(sampleCuts);
+    static G4UserLimits sampleElectronLimits(DBL_MAX, DBL_MAX, DBL_MAX, 400 * eV);
 
+    sampleRegion->SetUserLimits(&sampleElectronLimits);
     G4cout
         << "[SAMPLE CUTS CREATED] pointer = "
         << static_cast<const void*>(sampleCuts)

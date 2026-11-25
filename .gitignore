@@ -84,3 +84,18 @@ mkdocs.yml
 setup_tempo_xrf_rocky9.sh 
 skills
 tests/
+
+# Private user simulation data
+python_code/roboai_xrf_frontend/private_data/
+
+# User database
+python_code/roboai_xrf_frontend/database/*.db
+python_code/roboai_xrf_frontend/database/*.db-wal
+python_code/roboai_xrf_frontend/database/*.db-shm
+
+# Python environment
+.venv/
+__pycache__/
+
+# Environment secrets
+.env

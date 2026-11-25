@@ -1,5 +1,6 @@
-/run/numberOfThreads 6
-/run/initialize
+/run/numberOfThreads 75
+/process/em/lowestElectronEnergy 100 eV
+/run/initialize 3476 1273
 /gps/particle gamma
 /gps/ene/type User
 /gps/hist/type energy
@@ -101,5 +102,5 @@
 /gps/hist/point 0.04875 12240268.211788308
 /gps/hist/point 0.04925 7897289.251635897
 /gps/hist/point 0.04975 3126040.884048516
-/run/printProgress 100
-/run/beamOn 100000
+/run/printProgress 10000
+/run/beamOn 10000000
