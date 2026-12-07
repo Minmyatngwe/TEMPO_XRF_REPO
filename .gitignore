@@ -99,3 +99,5 @@ __pycache__/
 
 # Environment secrets
 .env
+
+/python_code/roboai_xrf_frontend/storage/
