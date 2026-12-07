@@ -1,4 +1,4 @@
-from pydantic import BaseModel,ConfigDict,validate_call,Field
+from pydantic import BaseModel, model_validator, ValidationInfo,ConfigDict,Field,validate_call
 from .placement import Placement
 from .material import Material
 from .filter import Filter,SpekpyFilter
@@ -82,7 +82,7 @@ class XRayTube(BaseModel):
         Placement configuration defining the tube position and orientation.
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = ConfigDict(validate_assignment=False)
     tube_window:TubeWindow|None=None
     name:str 
     tube_filters_geant4:list[Filter]=Field(default_factory=list)
@@ -104,16 +104,17 @@ class XRayTube(BaseModel):
 
     spectrum_file_path: str | None = None
     is_spekpy_tube: bool = True
+    @model_validator(mode="before")
+    @classmethod
+    def only_allowed_factory(cls, data, info: ValidationInfo):
 
-    def __init__(self, *, _token=None, **data):
-        if _token is None:
+        if not info.context or not info.context.get("factory"):
             raise ValueError(
                 "Create XRayTube using "
                 "XRayTube.create() or XRayTube.read_spectrum()"
             )
 
-        super().__init__(**data)
-
+        return data
     def validate_complete(self):
         
         if self.tube_window is None:
@@ -182,20 +183,22 @@ class XRayTube(BaseModel):
             azimuth_deg=tube_placement.azimuth_deg,
         )
 
-        return cls(
-            _token=True,
-            name=name,
-            spectrum_file_path=str(path),
-            focal_spot_diameter_mm=focal_spot_diameter_mm,
-            tube_collimator_radius_mm=tube_collimator_radius_mm,
-            tube_window_to_virtual_collimator_distance_mm=(
-                tube_window_to_virtual_collimator_distance_mm
-            ),
-            tube_window_to_sample_distance_mm=(
-                tube_placement.tube_window_to_sample_distance_mm
-            ),
-            placement=placement,
-            is_spekpy_tube=False,
+        return cls.model_validate(
+            {
+                "name": name,
+                "spectrum_file_path": str(path),
+                "focal_spot_diameter_mm": focal_spot_diameter_mm,
+                "tube_collimator_radius_mm": tube_collimator_radius_mm,
+                "tube_window_to_virtual_collimator_distance_mm": (
+                    tube_window_to_virtual_collimator_distance_mm
+                ),
+                "tube_window_to_sample_distance_mm": (
+                    tube_placement.tube_window_to_sample_distance_mm
+                ),
+                "placement": placement,
+                "is_spekpy_tube": False
+            },
+            context={"factory": True}
         )
     @classmethod
     @validate_call
@@ -258,21 +261,25 @@ class XRayTube(BaseModel):
         
         if(tube_placement.focal_spot_to_sample_distance_mm<tube_window_to_virtual_collimator_distance_mm):
             raise ValueError("Collimator distance from sample should not be greater than focal spot to sample")
-        return cls(
-            _token=True,
-            name=name,
-            current_ma=current_ma,
-            voltage_kv=voltage_kv,
-            anode_angle_deg=anode_angle_deg,
-            anode_symbol=anode_symbol,
-            focal_spot_diameter_mm=focal_spot_diameter_mm,
-            tube_collimator_radius_mm=tube_collimator_radius_mm,
-            tube_window_to_sample_distance_mm=tube_placement.tube_window_to_sample_distance_mm,
-            placement=placement,
-            tube_window_to_virtual_collimator_distance_mm=tube_window_to_virtual_collimator_distance_mm,
-
-
-        )        
+        return cls.model_validate(
+            {
+                "name": name,
+                "current_ma": current_ma,
+                "voltage_kv": voltage_kv,
+                "anode_angle_deg": anode_angle_deg,
+                "anode_symbol": anode_symbol,
+                "focal_spot_diameter_mm": focal_spot_diameter_mm,
+                "tube_collimator_radius_mm": tube_collimator_radius_mm,
+                "tube_window_to_sample_distance_mm": (
+                    tube_placement.tube_window_to_sample_distance_mm
+                ),
+                "placement": placement,
+                "tube_window_to_virtual_collimator_distance_mm": (
+                    tube_window_to_virtual_collimator_distance_mm
+                )
+            },
+            context={"factory": True}
+        )
     @validate_call
     def set_window(self,value:TubeWindow):
         """

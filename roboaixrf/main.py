@@ -20,6 +20,8 @@ from plotly.subplots import make_subplots
 from tqdm import tqdm
 import re 
 import sys
+import json
+from urllib.parse import urlencode
 class RoboAiXrfSimulation(BaseModel):
     """
     RoboAI XRF simulation controller.
@@ -90,7 +92,26 @@ class RoboAiXrfSimulation(BaseModel):
     @property
     def get_latest_tqdm_output(self)->str|None:
         return self._tqdm_output
-    
+    @classmethod
+    def from_config(cls, config_file: str | Path):
+
+        config_file = Path(config_file).resolve()
+
+        data = json.loads(
+            config_file.read_text(encoding="utf-8")
+        )
+
+        world = data.pop("world")
+        data.update(world)
+
+        config = XRFConfigure.model_validate(
+            data,
+            context={"factory": True}
+        )
+        return cls(
+            config=config,
+            config_path=config_file.parent
+        )
 
     def model_post_init(self, __context) -> None:
         self.config.validate_complete()
@@ -348,13 +369,7 @@ class RoboAiXrfSimulation(BaseModel):
                 )
                 == 0
             )
-    def show_vis(self,beam_on: int = 100,number_of_thread: int = 1,port:int=5173) -> None:
-        """
-        Run a small visualization simulation and launch the Vite viewer.
-
-        This is NOT registered as the quantitative Geant4 response run.
-        Call run() afterwards before detector_noise().
-        """
+    def generate_vis_file(self,beam_on:int=100,number_of_thread:int=10):
         if not self.is_compiled:
             raise RuntimeError(
                 "Call simulation.compile() first."
@@ -372,6 +387,9 @@ class RoboAiXrfSimulation(BaseModel):
             self._fluence_list,
         )
         self._beam_on = 0
+        debug_file_path = self.config_path / "vis" / "geant4_debug.log"
+
+        debug_file_path.parent.mkdir(parents=True, exist_ok=True)
 
         process=subprocess.run(
             [
@@ -390,36 +408,75 @@ class RoboAiXrfSimulation(BaseModel):
             text=True,
 
         )
-        with open(self.ROOTPATH/"vis"/"public"/"geant4_debug.log","w") as f:
-            
-            f.write(process.stdout)
-        viewer_url = f"http://localhost:{port}"
-        print("Python working directory:", os.getcwd())
-        print("vis dir ",self.ROOTPATH / "vis")
-        if not self.port_is_open(port):
-            subprocess.Popen(
-                [
-                    "npx",
-                    "vite",
-                    "--host",
-                    "0.0.0.0",
-                    "--port",
-                    str(port),
-                    "--strictPort"
-                ],
-                cwd=self.ROOTPATH / "vis",
-                start_new_session=True
-            )
-            start_time=time.time()
-            while not self.port_is_open(port):
-                if time.time()-start_time>10:
-                    raise RuntimeError(
-                                        f"Vite viewer failed to start on port {port}."
-                                    )
-                time.sleep(0.1)
+        
 
-        print(f"Visualization ready at : {viewer_url}")
-        return viewer_url
+        with open(debug_file_path, "w") as f:
+            f.write(process.stdout)
+        return True
+    def kill_port(self,port: int):
+        subprocess.run([
+            "fuser", "-k", "-TERM", f"{port}/tcp"
+        ])        
+    def show_vis(
+        self,
+        bind_host: str = "0.0.0.0",
+        public_host: str = "localhost",
+        port: int = 5132,
+        env=None,
+        base:str=None
+    ) -> str:
+
+        geometry_path = (
+            self.config_path / "vis" /"shard-0"/"vis"/ "xrf_geometry_vis.json"
+        )
+
+        if not geometry_path.is_file():
+            raise RuntimeError(
+                "Visualization files are missing."
+            )
+
+        if  self.port_is_open(port):
+            self.kill_port(port)
+        command= [
+                "npx",
+                "vite",
+                "--host",
+                bind_host,
+                "--port",
+                str(port),
+                "--strictPort"
+            ]
+
+        if base:
+            command.append("--base")
+            command.append(base)
+
+        process = subprocess.Popen(
+            command,
+            cwd=self.ROOTPATH / "vis",
+            start_new_session=True,
+            env=env
+        )
+
+        start_time = time.time()
+
+        while not self.port_is_open(port):
+
+            if process.poll() is not None:
+                raise RuntimeError("Vite process terminated.")
+
+            if time.time() - start_time > 10:
+                raise RuntimeError(
+                    f"Vite failed to start on port {port}"
+                )
+
+            time.sleep(0.5)
+
+        viewer_url = f"http://{public_host}:{port}"
+
+        print(f"Visualization ready at: {viewer_url}")
+
+        return "/viewer/"
 
     def start_run(self,beam_on: int,number_of_thread: int,cluster_nodes: int | str | Sequence[str] = 1,cluster_chunks_per_node: int = 1,time_limit:str|None=None) -> subprocess.Popen:
 

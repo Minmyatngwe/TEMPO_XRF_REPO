@@ -1,4 +1,4 @@
-from pydantic import BaseModel,validate_call
+from pydantic import BaseModel,validate_call,model_validator, ValidationInfo
 from .geometry import Geometry
 from .material import Material
 from .filter import Filter
@@ -12,12 +12,14 @@ class Housing(BaseModel):
     window_thickness_mm:float
     
         
-    def __init__(self,*,_token=None,**data):
-        if _token is None:
+    @model_validator(mode="before")
+    @classmethod
+    def only_allowed_factory(cls, data, info: ValidationInfo):
+
+        if not info.context or not info.context.get("factory"):
             raise ValueError("Create Housing using Housing.create()")
-        
-        super().__init__(**data)
-        
+
+        return data
     
     def model_post_init(self, _context):
         
@@ -45,24 +47,27 @@ class Housing(BaseModel):
             )
     @classmethod
     @validate_call
-    def create(cls,name:str,
-               geometry:Geometry,
-               housing_material:Material,
-               cavity_material:Material,inner_cavity_medium_material:Material,
-               window_material:Material,
-               window_thickness_mm:float):
+    def create(
+        cls,
+        name: str,
+        geometry: Geometry,
+        housing_material: Material,
+        cavity_material: Material,
+        inner_cavity_medium_material: Material,
+        window_material: Material,
+        window_thickness_mm: float
+    ):
+
+        return cls.model_validate(
+            {
+                "name": name,
+                "geometry": geometry,
+                "housing_material": housing_material,
+                "cavity_wall_material": cavity_material,
+                "inner_cavity_medium_material": inner_cavity_medium_material,
+                "window_material": window_material,
+                "window_thickness_mm": window_thickness_mm
+            },
+            context={"factory": True}
+        )    
         
-        
-        return cls(
-            _token=True,
-            name=name,
-            geometry=geometry,
-            housing_material=housing_material,
-            cavity_wall_material=cavity_material,
-            inner_cavity_medium_material=inner_cavity_medium_material,
-            window_material=window_material,
-            window_thickness_mm=window_thickness_mm
-        )        
-        
-    
-    

@@ -18,7 +18,7 @@ from components.physics_page import render_physics_page
 from components.run_page import render_run_page
 from components.results_page import render_results_page
 from components.docs_page import render_docs_page
-
+import uuid 
 from database.database_function import check_user_exist,insert_new_user,last_login,check_daily_quota,connect_db
 from datetime import datetime
 
@@ -120,6 +120,8 @@ def _register_user(db,cursor):
             st.user["name"],
             st.user["email"],
             google_subid,
+            uuid.uuid4().hex,
+            
             datetime.now().isoformat()
         )
 

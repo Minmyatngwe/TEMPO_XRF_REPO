@@ -16,6 +16,17 @@ scene.add(surfaceGroup)
 scene.add(trackGroup)
 scene.background=new THREE.Color(0x202020)
 
+const params = new URLSearchParams(window.location.search);
+const user_uuid = params.get("user_uuid");
+const simulation_name = params.get("simulation_name");
+
+const fragment = new URLSearchParams(
+    window.location.hash.slice(1)
+);
+
+const view_token = fragment.get("token");
+
+
 
 const renderer=new THREE.WebGLRenderer({antialias: true})
 
@@ -71,7 +82,7 @@ document.body.appendChild(renderer.domElement)
 const controls=new OrbitControls(camera,renderer.domElement)
 controls.target.set(0,0,0)
 controls.update()
-await loadGeometry("/xrf_geometry_vis.json")
+await loadGeometry( `/api/get_geometry_file/${user_uuid}/${simulation_name}`)
 camera.near = axisNumber / 1000;
 camera.far = axisNumber * 10;
 camera.updateProjectionMatrix();
@@ -86,16 +97,33 @@ const ambientLight =
     );
 
 scene.add(ambientLight);
-showBeamDirection("xrf_tracks.json")
+showBeamDirection(`/api/get_xrf_track_file/${user_uuid}/${simulation_name}`)
 
 createAxis()
 updateAxis()
 updateBeamDirection()
 updateVolumeSurface()
-loadDebugLogFile("/geant4_debug.log")
+// loadDebugLogFile( `/api/get_debug_file/${user_uuid}/${simulation_name}`)
 animate()
 loadSpectrumGraph()
-
+function showError(message) {
+    if (document.getElementById("viewer-error")) return;
+    const errorBox = document.createElement("div");
+    errorBox.id = "viewer-error";
+    errorBox.style.cssText = `
+        position: fixed;
+        inset: 0;
+        background: #202020;
+        color: red;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        font-size: 24px;
+        z-index: 9999;
+    `;
+    errorBox.textContent = message;
+    document.body.appendChild(errorBox);
+}
 function updateBeamDirection(){
     if(checkBoxBeamDirection.checked){
         trackGroup.visible=true
@@ -138,13 +166,14 @@ async function loadSpectrumGraph(){
 
 async function  loadDebugLogFile(filename) {
     try{
-        const response=await fetch(filename)
+        const response=await fetch(filename,{headers: {"Authorization": `Bearer ${view_token}`}})
         if (!response.ok){
-            console.error("Could not load",filename)
-            return
+            const error = await response.json().catch(() => ({}));
+            showError(`${response.status}: ${error.detail || "Request failed"}`);
+            return;
         }
         const text=await response.text()
-        debugElement.innerHTML =text
+        debugElement.textContent =text
 
     }
     catch (error) {
@@ -162,10 +191,11 @@ async function  loadDebugLogFile(filename) {
     
 }
 async function showBeamDirection(filename){
-    const response=await fetch(filename)
+    const response=await fetch(filename,{headers: {"Authorization": `Bearer ${view_token}`}})
     if (!response.ok){
-        console.error("Could not load",filename)
-        return
+        const error = await response.json().catch(() => ({}));
+        showError(`${response.status}: ${error.detail || "Request failed"}`);
+        return;
     }
     const data=await response.json()
     for(const track of data.tracks){
@@ -192,11 +222,12 @@ async function showBeamDirection(filename){
 }
 async function loadGeometry(filename) {
 
-    const response = await fetch(filename);
+    const response = await fetch(filename,{headers: {"Authorization": `Bearer ${view_token}`}});
 
     if (!response.ok) {
-        console.error("Could not load:", filename)
-        return
+        const error = await response.json().catch(() => ({}));
+        showError(`${response.status}: ${error.detail || "Request failed"}`);
+        return;
     }
 
     const data = await response.json()

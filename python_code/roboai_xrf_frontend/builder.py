@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-
+import streamlit as st
 from roboaixrf import (
     XRFConfigure,
     Material,
@@ -22,7 +22,34 @@ from roboaixrf import (
     Physics,
     RoboAiXrfSimulation,
 )
+from database.database_function import connect_db
+def _get_simulation_status(job_type="SIMULATION"):
 
+    db, cursor = connect_db()
+
+    try:
+        cursor.execute("""
+            SELECT * FROM simulations
+            WHERE user_id = ?
+            AND job_type = ?
+            ORDER BY id DESC
+            LIMIT 1
+        """, (
+            st.session_state["user"][0],
+            job_type
+        ))
+
+        simulation = cursor.fetchone()
+
+        if simulation is None:
+            return None
+
+        columns = [column[0] for column in cursor.description]
+
+        return dict(zip(columns, simulation))
+
+    finally:
+        db.close()
 
 def _parse_composition(text: str) -> list[Composition]:
     items = []
@@ -430,18 +457,25 @@ def build_configuration(config: dict) -> XRFConfigure:
 
 
 def build_simulation(config: dict, runs_root: str | Path = "runs") -> RoboAiXrfSimulation:
+    print("Enter the function")
+
     run_name = str(config["run"]["run_name"]).strip()
+    print(run_name)
     if not run_name:
         raise ValueError("Run name cannot be empty.")
     if run_name in {".", ".."} or "/" in run_name or "\\" in run_name:
         raise ValueError("Run name must be a single folder name without path separators.")
-
+    print("before run dir")
+    print("rn root",runs_root)
     runs_directory = Path(runs_root).resolve()
+    print("run dir",runs_directory)
     run_path = (runs_directory / run_name).resolve()
+    print("run path",run_path)
+
     if not run_path.is_relative_to(runs_directory):
         raise ValueError("Run directory must remain inside the runs folder.")
     run_path.mkdir(parents=True, exist_ok=True)
-
+    print("creating object")
     return RoboAiXrfSimulation(
         config=build_configuration(config),
         config_path=run_path,

@@ -9,7 +9,10 @@ cursor.executescript(
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
         email TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+
         google_subid TEXT NOT NULL,
+        uuid TEXT NOT NULL,
         created_at  TEXT NOT NULL
         
     );
@@ -36,20 +39,82 @@ cursor.executescript(
         
     );
 
-    CREATE TABLE IF NOT EXISTS  simulations(
-        id INTEGER PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        slurm_job_id INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        started_at TEXT,
-        finished_at TEXT,
-        FOREIGN KEY (user_id) REFERENCES users(id)
+CREATE TABLE IF NOT EXISTS simulations (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
 
-    )
+    slurm_job_id INTEGER NOT NULL UNIQUE,
+    merge_job_id INTEGER,
+
+    job_type TEXT NOT NULL DEFAULT 'SIMULATION'
+        CHECK (job_type IN ('SIMULATION', 'NOISE', 'VIS')),
+
+    parent_simulation_id INTEGER,
+
+    merge_status TEXT,
+    simulation_status TEXT NOT NULL,
+    status TEXT,
+
+    submitted_at TEXT NOT NULL,
+    simulation_started_at TEXT,
+    simulation_finished_at TEXT,
+    merging_started_at TEXT,
+    merging_finished_at TEXT,
+
+    simulation_elapsed_time TEXT,
+    merging_elapsed_time TEXT,
+    total_elapsed_time TEXT,
+
+    beam_on INTEGER NOT NULL,
+    cpus INTEGER NOT NULL,
+    n_nodes INTEGER NOT NULL,
+    node_names TEXT NOT NULL,
+    random_seed INT NOT NULL,
+
+    file_path TEXT NOT NULL,
+    shards_count INTEGER NOT NULL,
+
+    partition TEXT NOT NULL,
+    Reason TEXT,
+
+    FOREIGN KEY (user_id) REFERENCES users(id),
+    FOREIGN KEY (parent_simulation_id) REFERENCES simulations(id)
+    );    
     
+    
+    CREATE TABLE IF NOT EXISTS noise_parameters (
+    simulation_id INTEGER PRIMARY KEY,
+
+    file_name TEXT NOT NULL,
+
+    current_ma REAL NOT NULL,
+    live_time_s REAL NOT NULL,
+    fwhm_ev REAL NOT NULL,
+    fwhm_energy_kev REAL NOT NULL,
+    pile_up_window_us REAL NOT NULL,
+    detector_gain_kev REAL NOT NULL,
+    detector_zero_offset REAL NOT NULL,
+    fano_factor REAL NOT NULL,
+    pair_creation_energy_ev REAL NOT NULL,
+
+    mca_channels INTEGER NOT NULL,
+    chunk_size INTEGER NOT NULL,
+    number_of_buckets INTEGER NOT NULL,
+
+    FOREIGN KEY (simulation_id)
+        REFERENCES simulations(id)
+        ON DELETE CASCADE
+);
     """
     
 )
 db.commit()
 db.close()
 
+
+"""
+    ALTER TABLE simulations
+    ADD COLUMN job_type TEXT NOT NULL DEFAULT 'SIMULATION'
+    CHECK (job_type IN ('SIMULATION','NOISE','VIS'));
+
+"""

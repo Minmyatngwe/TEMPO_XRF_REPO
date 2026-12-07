@@ -2,32 +2,54 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 from pathlib import Path
+import jwt
 
 import streamlit as st
-import streamlit.components.v1 as components
 
-from database.database_function import connect_db, check_daily_quota, finland_now,simulation_submitted,update_simulation_status
+from database.database_function import connect_db, check_daily_quota, finland_now,check_user_exist
 from builder import build_simulation
+import requests 
+import os 
+from components.common import page_header
+from state import configuration_fingerprint
+from builder import _get_simulation_status
+
 
 REPO_PATH = Path(__file__).resolve().parents[3]
+GEOMETRY_VIEW_API_KEY=st.secrets["api_keys"]["GEOMETRY_VIEW_API_KEY"]
+XRAY_TRACK_API_KEY=st.secrets["api_keys"]["XRAY_TRACK_API_KEY"]
+RUN_SIMULATION_API_KEY=st.secrets["api_keys"]["RUN_SIMULATION_API_KEY"]
+DEBUG_FILE_API_KEY=st.secrets["api_keys"]["DEBUG_FILE_API_KEY"]
+JWT_API_KEY=st.secrets["api_keys"]["JWT_API_KEY"]
+
+storage_path=Path(__file__).resolve().parent.parent/"storage"
+if not os.path.ismount(storage_path):
+    st.write(storage_path)
+    st.error("Storage is not mounted")
+    st.stop()
+env=os.environ.copy()
+env["GEOMETRY_VIEW_API_KEY"] = GEOMETRY_VIEW_API_KEY
+env["XRAY_TRACK_API_KEY"] = XRAY_TRACK_API_KEY
+env["RUN_SIMULATION_API_KEY"]=RUN_SIMULATION_API_KEY
+env["DEBUG_FILE_API_KEY"]=DEBUG_FILE_API_KEY
+
+
 if str(REPO_PATH) not in sys.path:
     sys.path.append(str(REPO_PATH))
 
 from cluster_jobs.cluster_config import (
-    MAX_CHUNKS_PER_NODE,
-    discover_nodes,
     estimate_node_throughput,
     load_queue_benchmark_recommendation,
     load_throughput_calibration,
     recommend_chunks_per_node,
 )
-from components.common import page_header
-from state import configuration_fingerprint, stop_geant4_process
 
+host = st.secrets["backend"]["host"]
+port = st.secrets["backend"]["port"]
 
-# Configuration and cluster discovery
+base_url = f"http://{host}:{port}"
+
 
 def _simulation_is_current() -> bool:
     if st.session_state.get("simulation") is None:
@@ -36,12 +58,6 @@ def _simulation_is_current() -> bool:
     return st.session_state.get("compiled_fingerprint") == configuration_fingerprint(
         st.session_state.ui_config
     )
-
-
-@st.cache_data(ttl=30, show_spinner=False)
-def _cluster_inventory() -> tuple[tuple[str, ...], str, str | None]:
-    inventory = discover_nodes()
-    return inventory.nodes, inventory.source, inventory.warning
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -56,131 +72,228 @@ def _queue_benchmark(config_dir: str, workers: int, nodes: tuple[str, ...], tota
     )
 
 
-# Process lifecycle and live progress
-
-def _finalize_finished_process() -> None:
-    state = st.session_state
-    process = state.get("geant4_process")
-    if process is None:
-        return
-
-    return_code = process.poll()
-    if return_code is None:
-        state.geant4_running = True
-        return
-
-    state.geant4_running = False
-    state.geant4_process = None
-    state.run_complete = False
-    state.last_root_file = None
-
-    if return_code != 0:
-        state.geant4_error = f"Geant4 exited with code {return_code}."
-        return
-
-    sim = state.get("simulation")
-    if sim is None:
-        state.geant4_error = "Geant4 finished, but the simulation object is no longer available."
-        return
-
-    root_file = Path(sim.config_path) / "simulation.root"
-    if not root_file.is_file():
-        state.geant4_error = f"Geant4 finished, but simulation.root was not found: {root_file}"
-        return
-
-    state.geant4_error = None
-    state.run_complete = True
-    state.last_root_file = str(root_file)
-
-
-@st.fragment(run_every="1s")
-def _running_simulation_panel():
-    state = st.session_state
-    sim = state.get("simulation")
-    process = state.get("geant4_process")
-
-    if process is None:
-        st.info("No simulation process found.")
-        return
-
-    # Check completion even if no progress has been reported yet.
-    if process.poll() is not None:
-        _finalize_finished_process()
-        st.rerun()
-        return
-
-    if sim is None:
-        st.warning("No simulation object.")
-    else:
-        job_id = getattr(sim, "_job_id", None)
-        if job_id in (None, -1, "-1", ""):
-            st.info("Waiting for Slurm submission...")
-        else:
-            st.caption(f"Slurm job ID: {job_id}")
-            
-            if st.session_state.get("simulation_id") is None:
-                db,cursor=connect_db()
-                try:
-                    st.session_state["simulation_id"]=simulation_submitted(
-                        db,cursor,st.session_state["user"][0],job_id,"PENDING"
-                    )
-                finally:
-                    db.close()
-
-        completed = getattr(sim, "_tqdm_output", 0) or 0
-        total = getattr(sim, "_total_run", 0) or 0
-        progress = min(1.0, max(0.0, float(completed) / total)) if total else 0.0
-        st.progress(progress, text=f"Geant4: {int(progress * 100)}%")
-
-    if st.button(
-        "■ Stop simulation",
-        type="primary",
-        width="stretch",
-        key="stop_geant4_live",
-    ):
-        stop_geant4_process()
-        st.rerun()
-
-
 # Page settings and actions
+@st.cache_data(ttl=10, show_spinner=False)
 
+def _get_avaliable_nodes():
+    try:
+        response = requests.get(
+            f"{base_url}/get_nodes/debug",
+            headers={"x-api-key": RUN_SIMULATION_API_KEY},
+            timeout=10,
+        )
+        response.raise_for_status()
+        available_nodes = []
+        unavailable_nodes = []
+
+        for n, status in response.json()["nodes"].items():
+            if status == "idle":
+                available_nodes.append(n)
+            else:
+                unavailable_nodes.append(n)
+
+        return available_nodes, unavailable_nodes
+    except (requests.RequestException, ValueError, KeyError, AttributeError):
+        st.error("Could not retrieve cluster nodes.")
+        st.stop()
+
+@st.fragment(run_every="10s")
+def update_available_nodes():
+    available_nodes, unavailable_nodes = _get_avaliable_nodes()
+
+    st.session_state["available_nodes"] = available_nodes
+    st.session_state["unavailable_nodes"] = unavailable_nodes
+
+    st.markdown("Cluster availability")
+
+    n1, n2 = st.columns(2)
+
+    with n1:
+        with st.container(border=True):
+            st.caption("Available nodes")
+            st.markdown(
+                f"### :green[{len(available_nodes)}]"
+            )
+
+    with n2:
+        with st.container(border=True):
+            st.caption("Unavailable nodes")
+            st.markdown(
+                f"### :red[{len(unavailable_nodes)}]"
+            )
+
+    st.caption(
+        f"Total compute nodes: "
+        f"{len(available_nodes) + len(unavailable_nodes)}"
+    )
+
+
+
+@st.fragment(run_every="3s")
+def _get_progress_from_backend():
+
+    try:
+        simulation = _get_simulation_status()
+
+    except Exception as exc:
+        st.exception(exc)
+        return
+
+
+    if simulation is None:
+        return
+
+    job_id = simulation["slurm_job_id"]
+    merge_id = simulation["merge_job_id"]
+    status = (simulation["status"] or "PENDING").upper()
+    job_type = simulation["job_type"].upper()
+    file_name=Path(simulation["file_path"]).name
+
+    st.caption(f"Slurm job ID: {job_id} | {status}")
+
+    if status == "PENDING":
+
+        st.info("Waiting for compute nodes.")
+
+    elif status == "RUNNING":
+
+        if job_type == "SIMULATION":
+
+            try:
+                response = requests.get(
+                    f"{base_url}/get_progress/{job_id}/",
+                    headers={
+                        "x-api-key": RUN_SIMULATION_API_KEY
+                    },
+                    timeout=10
+                )
+
+                response.raise_for_status()
+
+                progress = float(
+                    response.json().get("completed_percentage", 0)
+                )
+
+                progress = min(1.0, max(0.0, progress))
+
+                st.progress(
+                    progress,
+                    text=f"Simulation progress: {progress:.2%}"
+                )
+
+            except (requests.RequestException, ValueError, TypeError):
+
+                st.warning(
+                    "Could not retrieve simulation progress."
+                )
+
+        elif job_type == "VIS":
+
+            st.status(
+                "Generating visualization...",
+                state="running",
+                expanded=False
+            )
+    elif status=="COMPLETED":
+        st.success(f"THE SIMULATION FOR {file_name} is completed ")
+
+    if status in ("RUNNING", "PENDING"):
+
+        if st.button("Stop job", key=f"stop_{job_id}"):
+
+            try:
+                response = requests.post(
+                    f"{base_url}/stop_simulation/{job_id}/{merge_id}",
+                    headers={
+                        "x-api-key": RUN_SIMULATION_API_KEY
+                    },
+                    timeout=10
+                )
+
+                response.raise_for_status()
+
+                st.success("Stop request sent.")
+
+            except requests.RequestException:
+
+                st.error("Could not stop the job.")
 def _render_run_settings(run):
-    with st.form("run_settings_form"):
-        c1, c2 = st.columns([1.4, 1])
-        run_name = c1.text_input("Run name", value=run["run_name"])
-        workers = c2.number_input(
-            "Workers per node", min_value=1, max_value=80,
-            value=int(run["number_of_thread"]), step=1,
-            help=("Use 40 for one worker per physical core or 80 to use both "
-                  "hardware threads on each core. Benchmark both for throughput."),
+    c1, c2 = st.columns([1.4, 1])
+
+    with c2:
+        update_available_nodes()
+
+    with c1:
+        with st.form("run_settings_form"):
+            run_name = st.text_input(
+                "Run name",
+                value=run["run_name"]
+            )
+
+            beam_on = st.number_input(
+                "Beam-on events",
+                min_value=2,
+                value=int(run["beam_on"]),
+                step=1000,
+                max_value=1_000_000_0000,
+                format="%d",
+            )
+            random_seed=st.number_input(
+                "Random seed",
+                value=int(run["random_seed"])
+            )
+
+            if st.session_state["user"][2].strip() == "admin":
+                workers = st.number_input(
+                    "Workers per node", min_value=1, max_value=80,
+                    value=int(run["number_of_thread"]), step=1,
+                )
+                
+            else:
+                workers = 75
+
+            if st.form_submit_button("Save run settings"):
+                run.update({
+                    "run_name": run_name.strip(),
+                    "beam_on": int(beam_on),
+                    "number_of_thread": int(workers),
+                })
+
+                st.success("Run settings saved.")
+
+def _render_cluster_settings(run):
+    user = st.session_state["user"]
+    available_nodes = st.session_state["available_nodes"]
+
+    if user[2].strip() == "admin":
+        mode = st.radio(
+            "Cluster execution", options=("Single node", "Distributed"),
+            horizontal=True, key="cluster_execution_mode",
         )
 
-        c1, c2 = st.columns(2)
-        beam_on = c1.number_input(
-            "Beam-on events", min_value=2, value=int(run["beam_on"]),
-            step=1000, format="%d",
-        )
+        if mode == "Single node":
+            node = st.selectbox(
+                "Compute node", options=available_nodes,
+                key="single_cluster_node",
+            )
+            selected_nodes = [node] if node else []
+        else:
+            selected_nodes = st.multiselect(
+                "Compute nodes", options=available_nodes,
+                default=list(available_nodes),
+                key="distributed_cluster_nodes",
+            )
+    else:
+        selected_nodes = available_nodes[:2] if len(available_nodes) >= 2 else []
+        st.caption("Automatic allocation: 2 compute nodes, 75 workers per node.")
+        if not selected_nodes:
+            st.warning("At least two idle nodes are required.")
 
-        c1, c2 = st.columns(2)
-        vis_beam = c1.number_input(
-            "Visualization events", min_value=1,
-            value=int(run["vis_beam_on"]), step=1,
-        )
-        vis_threads = c2.number_input(
-            "Visualization threads", min_value=1,
-            value=int(run["vis_threads"]), step=1,
-        )
+    chunks_per_node = _recommended_run_chunks(run, selected_nodes)
+    if selected_nodes:
+        st.caption(f"Chunks per node: {chunks_per_node} | Total chunks: {len(selected_nodes) * chunks_per_node}")
 
-        if st.form_submit_button("Save run settings"):
-            run.update({
-                "run_name": run_name.strip(),
-                "beam_on": int(beam_on),
-                "number_of_thread": int(workers),
-                "vis_beam_on": int(vis_beam),
-                "vis_threads": int(vis_threads),
-            })
-            st.success("Run settings saved.")
-
+    return selected_nodes, chunks_per_node
 
 def _recommended_run_chunks(run, selected_nodes):
     if not selected_nodes:
@@ -188,12 +301,14 @@ def _recommended_run_chunks(run, selected_nodes):
 
     workers = int(run["number_of_thread"])
     total_events = int(run["beam_on"])
+
     config_dir = (
         REPO_PATH / "python_code" / "roboai_xrf_frontend"
-        / "runs" / str(run["run_name"]).strip()
+        / "storage" / st.session_state["user"][-1] / str(run["run_name"]).strip()
     ).resolve()
 
     calibration = _calibrated_throughput(str(config_dir), workers)
+
     if calibration is not None:
         throughput = calibration.events_per_second
     else:
@@ -202,6 +317,7 @@ def _recommended_run_chunks(run, selected_nodes):
     benchmark = _queue_benchmark(
         str(config_dir), workers, tuple(selected_nodes), total_events,
     )
+
     if benchmark is not None:
         return benchmark.chunks_per_node
 
@@ -209,54 +325,6 @@ def _recommended_run_chunks(run, selected_nodes):
         total_events, len(selected_nodes), workers,
         events_per_second=throughput,
     )
-
-
-def _render_cluster_settings(run):
-    node_options, _, inventory_warning = _cluster_inventory()
-    mode = st.radio(
-        "Cluster execution", options=("Single node", "Distributed"),
-        horizontal=True, key="cluster_execution_mode",
-    )
-
-    if mode == "Single node":
-        node = st.selectbox(
-            "Compute node", options=node_options, key="single_cluster_node",
-        )
-        selected_nodes = [node] if node else []
-        chunks_per_node = 1
-    else:
-        selected_nodes = st.multiselect(
-            "Compute nodes", options=node_options, default=list(node_options),
-            key="distributed_cluster_nodes",
-            help=("Queued chunks can run on any selected node. Faster nodes take "
-                  "more chunks as they become free. The list is refreshed from Slurm."),
-        )
-        recommended = _recommended_run_chunks(run, selected_nodes)
-        sizing_mode = st.radio(
-            "Queue sizing", options=("Automatic (recommended)", "Manual"),
-            horizontal=True, key="cluster_queue_sizing_mode",
-        )
-
-        if sizing_mode == "Automatic (recommended)":
-            chunks_per_node = recommended
-            label = "chunk" if recommended == 1 else "chunks"
-            st.caption(f"Automatic recommendation: {recommended} {label} per selected node.")
-        else:
-            chunks_per_node = int(st.number_input(
-                "Chunks per selected node", min_value=1,
-                max_value=MAX_CHUNKS_PER_NODE, value=recommended, step=1,
-                key="manual_cluster_chunks_per_node",
-                help=("This value is per selected node, not the total. More chunks "
-                      "improve load balancing, but short chunks repeat Slurm and "
-                      "Geant4 startup overhead."),
-            ))
-
-    if inventory_warning:
-        st.caption(inventory_warning)
-
-    return selected_nodes, chunks_per_node
-
-
 def _clear_run_results():
     st.session_state.geant4_error = None
     st.session_state.run_complete = False
@@ -267,50 +335,116 @@ def _clear_run_results():
 def _build_run_configuration(cfg):
     try:
         with st.spinner("Building package objects and compiling configuration..."):
-            simulation = build_simulation(cfg)
+            root_path=REPO_PATH / "python_code" / "roboai_xrf_frontend"/ "storage" 
+            print(root_path)
+            simulation = build_simulation(cfg,root_path/st.session_state["user"][-1])
+            print(simulation)
             simulation.compile()
 
         st.session_state.simulation = simulation
         st.session_state.compiled_fingerprint = configuration_fingerprint(cfg)
         _clear_run_results()
 
-        st.session_state.geant4_process = None
         st.session_state.geant4_running = False
         st.session_state.geant4_stopped = False
-        st.session_state.geant4_beam_on = None
         st.session_state.viewer_url = None
         st.session_state.build_success = True
         st.rerun()
     except Exception as exc:
         st.exception(exc)
 
+from urllib.parse import urlencode
+def generate_viewer_access_token(user_uuid: str) -> str:
+    return jwt.encode(
+        {
+            "user_uuid": user_uuid,
+        },
+        key=JWT_API_KEY,
+        algorithm="HS256"
+    )
+def request_simulation(sim,is_vis=False,beam_on=100,number_of_threads=75,cluster_nodes=2,cluster_chunks_per_node=1,random_seed=42):
+    simulation_path = Path(sim.config_path)
+    parts = simulation_path.parts
+    index = parts.index("storage")
+    storage_path = Path(*parts[index:])
 
+    db,cursor=connect_db()
+    
+    try:
+        exists,user=check_user_exist(cursor,st.session_state["user"][-2])
+    finally:
+        db.close()
+    if not exists:
+        st.error("User does not exit sign in first")
+        st.stop()
+    
+    viewer_access_token=generate_viewer_access_token(user[-1])
+    
+    
+    response = requests.post(
+    f"{base_url}/run_simulation",
+    json={"simulation_path": str(storage_path),"uuid":user[-1],
+           "beam_on":beam_on,
+           "number_of_threads":number_of_threads,
+           "cluster_nodes":cluster_nodes,
+           "cluster_chunks_per_node":cluster_chunks_per_node,
+           "random_seed":random_seed
+           
+          },
+    headers={
+        "x-api-key":RUN_SIMULATION_API_KEY,
+        "is-vis": "true" if is_vis else "false",
+        
+        "authorization":f"Bearer {viewer_access_token}"
+    },
+        timeout=None
+    )
+    return response,viewer_access_token
+
+    
 def _open_run_visualization(run):
     try:
         sim = st.session_state.simulation
-        with st.spinner("Running visualization histories..."):
-            viewer_url = sim.show_vis(
-                beam_on=int(run["vis_beam_on"]),
-                number_of_thread=int(run["vis_threads"]),
-            )
 
-        # Visualization is not a quantitative simulation.
-        _clear_run_results()
-        st.session_state.viewer_url = viewer_url or None
+        viewer_url = None
+
+        with st.spinner("Running visualization histories..."):
+
+            response,viewer_access_token=request_simulation(sim,is_vis=True)
+
+            if response.status_code != 200:
+                st.error(
+                    f"Visualization failed: {response.status_code}"
+                )
+                st.write(response.text)
+                return
+
+            viewer_url = sim.show_vis(
+                    bind_host="0.0.0.0",
+                    port=5132,
+                    env=env,
+                    base="/viewer/"
+                )
+
+        _clear_run_results()    
 
         if viewer_url:
-            safe_url = json.dumps(str(viewer_url)).replace("<", "\\u003c")
-            components.html(
-                f"<script>window.parent.open({safe_url}, '_blank');</script>",
-                height=0,
-            )
-            st.success("Visualization generated.", width="stretch")
+            param = urlencode({
+                "user_uuid": st.session_state["user"][-1],
+                "simulation_name": run["run_name"].strip()
+            })
+
+            user_view_url = f"{viewer_url}?{param}#token={viewer_access_token}"
+
+            st.session_state.viewer_url = user_view_url
+
+
         else:
-            st.warning("Visualization completed, but no viewer URL was returned.", width="stretch")
+            st.session_state.viewer_url = None
+            st.warning("No viewer URL was returned.")
+
     except Exception as exc:
         st.exception(exc)
-
-
 def _remaining_computation_seconds():
     user_id = st.session_state["user"][0]
     today = finland_now().date().isoformat()
@@ -328,15 +462,23 @@ def _remaining_computation_seconds():
 
 
 def _launch_geant4_run(run, selected_nodes, chunks_per_node):
+    is_admin = st.session_state["user"][2].strip() == "admin"
+    if not is_admin:
+        if len(selected_nodes) != 2 or len(set(selected_nodes)) != 2:
+            st.error("Regular users require exactly two compute nodes.")
+            return
+
     if not selected_nodes:
         st.error("Select at least one compute node.")
         return
 
-    if st.session_state.get("geant4_running", False):
-        st.warning("A simulation is already running in this session.")
-        return
-
     try:
+        simulation = _get_simulation_status()
+
+        if simulation is not None:
+            if (simulation["status"] or "").upper() in ("PENDING", "RUNNING"):
+                st.warning("A simulation is already running for your account.")
+                return
         remaining_seconds = _remaining_computation_seconds()
         # Slurm interprets bare integers as minutes, and rounds time limits
         # up to minute resolution. Round down to avoid exceeding this budget.
@@ -347,38 +489,34 @@ def _launch_geant4_run(run, selected_nodes, chunks_per_node):
 
         sim = st.session_state.simulation
         selected_beam_on = int(run["beam_on"])
-        # Reset the sentinel so a previous job ID cannot be reused.
-        sim._tqdm_output = 0
-        process = sim.start_run(
-            beam_on=selected_beam_on,
-            number_of_thread=int(run["number_of_thread"]),
-            cluster_nodes=selected_nodes,
-            cluster_chunks_per_node=chunks_per_node,
-            time_limit=str(remaining_minutes),
-        )
-        st.session_state.simulation_id=None
+        response,_=request_simulation(sim,is_vis=False,beam_on=selected_beam_on,number_of_threads=int(run["number_of_thread"]),cluster_nodes=len(selected_nodes),cluster_chunks_per_node=chunks_per_node)
+        if not response.ok:
+            st.error(response.json().get("detail", "Failed to launch Geant4 simulation."))
+            return
+        
+        job_id = response.json().get("job_id")
+        merge_id = response.json().get("merge_id")
+        
+        if not job_id:
+            st.error("Failed to launch Geant4 simulation: no job ID returned.")
+            return
         
     except Exception as exc:
         st.exception(exc)
         return
 
-    # Track the process immediately, even if Slurm has not returned its ID.
-    st.session_state.geant4_started_at = time.time()
-    st.session_state.geant4_process = process
-    st.session_state.geant4_beam_on = selected_beam_on
     st.session_state.geant4_running = True
     st.session_state.geant4_stopped = False
     _clear_run_results()
 
-    # The existing stdout watcher will populate sim._job_id asynchronously.
     st.rerun()
 
 
 def _render_run_status():
-    process = st.session_state.get("geant4_process")
-    if process is not None:
-        _running_simulation_panel()
-    elif st.session_state.get("run_complete", False):
+    _get_progress_from_backend()
+    if st.session_state.get("geant4_running", False):
+        return
+    if st.session_state.get("run_complete", False):
         root_file = st.session_state.get("last_root_file")
         message = f"Simulation complete: {root_file}" if root_file else "Simulation complete."
         st.success(message, width="stretch")
@@ -414,7 +552,9 @@ def _render_generated_configuration():
 def render_run_page():
     cfg = st.session_state.ui_config
     run = cfg["run"]
-    _finalize_finished_process()
+    run["random_seed"]=42
+    if st.session_state["user"][2].strip() != "admin":
+        run["number_of_thread"] = 75
 
     page_header(
         "Build & run",
@@ -426,18 +566,35 @@ def render_run_page():
     st.divider()
     selected_nodes, chunks_per_node = _render_cluster_settings(run)
     st.divider()
+    # Read the database before rendering the action buttons.
+    try:
+        simulation = _get_simulation_status()
 
-    running = st.session_state.get("geant4_running", False)
+        if simulation is not None and (simulation["status"] or "").upper() in ("PENDING","RUNNING"):
+            running=True
+        else:
+            running=False
+            
+    except Exception:
+        st.error("Could not verify simulation status. Try again shortly.")
+        running = True
+    st.session_state.geant4_running = running
     actions_disabled = running or not _simulation_is_current()
     c1, c2, c3 = st.columns(3)
     build_clicked = c1.button(
         "1. Build & compile", type="primary", disabled=running, width="stretch",
     )
-    vis_clicked = c2.button(
-        "2. Open visualization", disabled=actions_disabled, width="stretch",
-    )
+    viewer_url = st.session_state.get("viewer_url")
+    vis_clicked = False
+
+    if viewer_url and not actions_disabled:
+        c2.link_button("2. Open 3D viewer", viewer_url, width="stretch")
+    else:
+        vis_clicked = c2.button(
+            "2. Generate visualization", disabled=actions_disabled, width="stretch",
+        )
     run_clicked = c3.button(
-        "3. Run Geant4", disabled=actions_disabled, width="stretch",
+        "3. Run Geant4", disabled=actions_disabled or not selected_nodes, width="stretch",
     )
 
     if st.session_state.pop("build_success", False):
@@ -446,10 +603,8 @@ def render_run_page():
         _build_run_configuration(cfg)
     if vis_clicked:
         _open_run_visualization(run)
-
-    viewer_url = st.session_state.get("viewer_url")
-    if viewer_url and not st.session_state.get("geant4_running", False):
-        st.link_button("Open 3D viewer", viewer_url, width="stretch")
+        if st.session_state.get("viewer_url"):
+            st.rerun()
 
     if run_clicked:
         _launch_geant4_run(run, selected_nodes, chunks_per_node)
