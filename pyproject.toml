@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roboaixrf"
+version = "0.1.0"
+description = "X-ray fluorescence simulation package"
+dependencies = [
+    "numpy",
+    "pandas",
+    "h5py"
+]
+
+[tool.setuptools.packages.find]
+include = ["roboaixrf*"]

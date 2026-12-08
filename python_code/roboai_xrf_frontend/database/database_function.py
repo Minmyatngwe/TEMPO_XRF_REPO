@@ -4,9 +4,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 import numpy as np
+import jwt
+
 FINLAND_TZ = ZoneInfo("Europe/Helsinki")
 DATABASE_PATH = Path(__file__).resolve().parent / "roboai_xrf.db"
-
 def finland_now():
     return datetime.now(FINLAND_TZ)
 
@@ -53,6 +54,10 @@ def check_daily_quota(db,cursor,user_id,today):
             INSERT INTO daily_quotas
             (user_id,date,limit_seconds)
             VALUES(?,?,?)
+            ON CONFLICT(user_id,date)
+            DO UPDATE SET
+            used_seconds = used_seconds + excluded.used_seconds
+            
             """,(user_id,today,10800)
             
         )
@@ -392,3 +397,25 @@ def get_spectrum_value(db, cursor, user_id, noise_simulation_id):
     
     
     
+
+def get_parent_simulation(db,cursor,user_uuid,simulation_id):
+        cursor.execute(
+            """
+            
+            SELECT s.*
+            FROM simulations AS s
+            INNER JOIN users AS u
+            ON u.id=s.user_id
+            WHERE u.uuid=? AND s.id=? AND s.job_type="SIMULATION"
+            
+            
+            
+            """,
+            (user_uuid,simulation_id)
+        )
+        
+        result=cursor.fetchone()
+        if result:
+            columns = [column[0] for column in cursor.description]
+            return dict(zip(columns, result))
+        

@@ -33,7 +33,6 @@ cursor.executescript(
         date TEXT NOT NULL,
         limit_seconds INTEGER NOT NULL,
         used_seconds INTEGER NOT NULL DEFAULT 0,
-        reserved_seconds INTEGER NOT NULL DEFAULT 0,
         UNIQUE(user_id,date),
         FOREIGN KEY (user_id) REFERENCES users(id)
         

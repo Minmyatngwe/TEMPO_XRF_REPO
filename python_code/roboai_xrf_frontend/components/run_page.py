@@ -4,16 +4,17 @@ import json
 import sys
 from pathlib import Path
 import jwt
-
+import traceback
 import streamlit as st
 
 from database.database_function import connect_db, check_daily_quota, finland_now,check_user_exist
-from builder import build_simulation
+from builder import build_simulation,generate_viewer_access_token
 import requests 
 import os 
 from components.common import page_header
 from state import configuration_fingerprint
 from builder import _get_simulation_status
+from datetime import timedelta
 
 
 REPO_PATH = Path(__file__).resolve().parents[3]
@@ -21,7 +22,6 @@ GEOMETRY_VIEW_API_KEY=st.secrets["api_keys"]["GEOMETRY_VIEW_API_KEY"]
 XRAY_TRACK_API_KEY=st.secrets["api_keys"]["XRAY_TRACK_API_KEY"]
 RUN_SIMULATION_API_KEY=st.secrets["api_keys"]["RUN_SIMULATION_API_KEY"]
 DEBUG_FILE_API_KEY=st.secrets["api_keys"]["DEBUG_FILE_API_KEY"]
-JWT_API_KEY=st.secrets["api_keys"]["JWT_API_KEY"]
 
 storage_path=Path(__file__).resolve().parent.parent/"storage"
 if not os.path.ismount(storage_path):
@@ -160,10 +160,12 @@ def _get_progress_from_backend():
         if job_type == "SIMULATION":
 
             try:
+                token=generate_viewer_access_token(st.session_state["user"][-1])
                 response = requests.get(
                     f"{base_url}/get_progress/{job_id}/",
                     headers={
-                        "x-api-key": RUN_SIMULATION_API_KEY
+                        "x-api-key": RUN_SIMULATION_API_KEY,
+                        "Authorization":f"Bearer {token}"
                     },
                     timeout=10
                 )
@@ -179,7 +181,7 @@ def _get_progress_from_backend():
                 st.progress(
                     progress,
                     text=f"Simulation progress: {progress:.2%}"
-                )
+                )   
 
             except (requests.RequestException, ValueError, TypeError):
 
@@ -202,21 +204,29 @@ def _get_progress_from_backend():
         if st.button("Stop job", key=f"stop_{job_id}"):
 
             try:
+                token = generate_viewer_access_token(
+                    user_uuid=st.session_state["user"][-1]
+                )
+
                 response = requests.post(
-                    f"{base_url}/stop_simulation/{job_id}/{merge_id}",
+                    f"{base_url}/stop_simulation/{job_id}",
                     headers={
-                        "x-api-key": RUN_SIMULATION_API_KEY
+                        "x-api-key": RUN_SIMULATION_API_KEY,
+                        "Authorization": f"Bearer {token}"
                     },
-                    timeout=10
+                    timeout=30
                 )
 
                 response.raise_for_status()
 
                 st.success("Stop request sent.")
 
-            except requests.RequestException:
+            except requests.HTTPError as e:
+                st.error(f"HTTP error: {e.response.status_code}")
+                st.error(e.response.text)
 
-                st.error("Could not stop the job.")
+            except requests.RequestException as e:
+                st.error(f"Connection error: {e}")
 def _render_run_settings(run):
     c1, c2 = st.columns([1.4, 1])
 
@@ -354,14 +364,8 @@ def _build_run_configuration(cfg):
         st.exception(exc)
 
 from urllib.parse import urlencode
-def generate_viewer_access_token(user_uuid: str) -> str:
-    return jwt.encode(
-        {
-            "user_uuid": user_uuid,
-        },
-        key=JWT_API_KEY,
-        algorithm="HS256"
-    )
+
+
 def request_simulation(sim,is_vis=False,beam_on=100,number_of_threads=75,cluster_nodes=2,cluster_chunks_per_node=1,random_seed=42):
     simulation_path = Path(sim.config_path)
     parts = simulation_path.parts

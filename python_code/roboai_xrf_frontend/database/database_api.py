@@ -4,7 +4,7 @@ from database.database_function import (
     connect_db,
     check_daily_quota,
     finland_now,simulation_submitted,update_simulation_status,update_usage_quota,update_status_reason,get_completed_user_simulation,get_simulation_config_path,insert_noise_parameters,
-    get_noise_config,get_spectrum_value
+    get_noise_config,get_spectrum_value,get_parent_simulation,
 )
 import sqlite3
 from dotenv import load_dotenv
@@ -12,19 +12,94 @@ from pydantic import BaseModel,Field
 from typing import Annotated
 from typing import Literal
 import json
+import secrets
+import jwt
     
 
 env=load_dotenv()
 MNODE_API_KEY=os.getenv("MNODE_API_KEY")
 FRONT_FASTAPI_API_KEY=os.getenv("FRONT_FASTAPI_API_KEY")
-
+JWT_API_KEY=os.getenv("JWT_API_KEY")
 app = FastAPI()
 
+
+async def verify_api_key(received_key, expected_key):
+
+    if not expected_key:
+        raise HTTPException(
+            status_code=503,
+            detail="API service is not configured"
+        )
+
+    if not received_key:
+        raise HTTPException(
+            status_code=401,
+            detail="API key is missing"
+        )
+
+    if not secrets.compare_digest(
+        received_key, expected_key
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid API key"
+        )
+
+
+async def check_authorization(
+    authorization: str | None,
+    requested_uuid: str | None = None
+):
+
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid authorization"
+        )
+
+    token = authorization.split(" ", 1)[1]
+
+    try:
+        payload = jwt.decode(
+            token,
+            key=JWT_API_KEY,
+            algorithms=["HS256"],
+            options={"require": ["user_uuid","exp"]}
+        )
+
+        authenticated_uuid = payload["user_uuid"]
+
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token"
+        )
+
+    # Ownership verification
+    if requested_uuid is not None:
+        if authenticated_uuid != requested_uuid:
+            raise HTTPException(
+                status_code=403,
+                detail="You do not own this simulation"
+            )
+
+    return authenticated_uuid
+
+
+def verify_user_id(cursor, user_id: int, user_uuid: str):
+    cursor.execute(
+        "SELECT 1 FROM users WHERE id = ? AND uuid = ?",
+        (user_id, user_uuid)
+    )
+    if cursor.fetchone() is None:
+        raise HTTPException(status_code=403, detail="Invalid user ownership")
+
+
 @app.get("/quota/{user_uuid}")
-async def get_quota(user_uuid: str,x_api_key:str=Header(default=None)):
-    if x_api_key!= MNODE_API_KEY:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+async def get_quota(user_uuid: str,x_api_key:str=Header(default=None),authorization: str | None = Header(default=None)):
     
+    await verify_api_key(x_api_key,MNODE_API_KEY)
+    user_uuid= await check_authorization(authorization,user_uuid)
     db, cursor = connect_db()
     
     cursor.execute(
@@ -48,6 +123,7 @@ async def get_quota(user_uuid: str,x_api_key:str=Header(default=None)):
         
 class SimulationRequest(BaseModel):
     user_id: int
+    user_uuid:str
     slurm_job_id: int
 
     merge_job_id: int | None = None
@@ -72,18 +148,18 @@ class SimulationRequest(BaseModel):
 @app.post("/submit_simulation")
 async def submit_simulation(
     data: SimulationRequest,
-    x_api_key: str = Header(default=None)
+    x_api_key: str = Header(default=None),
+    authorization: str | None = Header(default=None)
 ):
+    await verify_api_key(x_api_key,MNODE_API_KEY)
+    user_uuid= await check_authorization(authorization,data.user_uuid)
 
-    if not MNODE_API_KEY or x_api_key != MNODE_API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
 
     db, cursor = connect_db()
 
     try:
+
+        verify_user_id(cursor, data.user_id, user_uuid)
 
         check_quota = check_daily_quota(
             db,
@@ -137,27 +213,40 @@ async def submit_simulation(
     finally:
         db.close()
 
-@app.get("/get_simulation/{slurm_job_id}")
-async def get_simulation(slurm_job_id: int, x_api_key: str = Header(default=None)):
-    if x_api_key != MNODE_API_KEY:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+@app.get("/get_simulation/{slurm_job_id}/{user_uuid}")
+async def get_simulation(
+    slurm_job_id: int,
+    user_uuid:str,
+    x_api_key: str = Header(default=None),
+    authorization: str | None = Header(default=None)
+
+    
+):
+    await verify_api_key(x_api_key,MNODE_API_KEY)
+    user_uuid= await check_authorization(authorization,user_uuid)
+
 
     db, cursor = connect_db()
 
     cursor.execute(
         """
-        SELECT *
-        FROM simulations
-        WHERE slurm_job_id = ?
+        SELECT s.*, u.uuid AS user_uuid
+        FROM simulations AS s
+        INNER JOIN users AS u
+            ON s.user_id = u.id
+        WHERE s.slurm_job_id = ? AND u.uuid = ?
         """,
-        (slurm_job_id,)
+        (slurm_job_id, user_uuid)
     )
 
     simulation = cursor.fetchone()
 
     if not simulation:
         db.close()
-        raise HTTPException(status_code=404, detail="Simulation not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Simulation not found"
+        )
 
     columns = [column[0] for column in cursor.description]
     simulation = dict(zip(columns, simulation))
@@ -166,12 +255,8 @@ async def get_simulation(slurm_job_id: int, x_api_key: str = Header(default=None
     return simulation
 
 @app.get("/get_active_simulations")
-async def get_active_simulation(x_api_key: str = Header(default=None)):
-    if x_api_key != MNODE_API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
+async def get_active_simulation(x_api_key: str = Header(default=None) ):
+    await verify_api_key(x_api_key, MNODE_API_KEY)
 
     db, cursor = connect_db()
 
@@ -213,6 +298,8 @@ class SimulationStatus(BaseModel):
 
     merging_started_at: str | None = None
     merging_finished_at: str | None = None
+    
+    
 @app.post("/update_simulation_status")
 async def update_simulation_status_endpoint(
     data: dict[str, SimulationStatus],
@@ -352,21 +439,23 @@ async def update_simulation_reason(
     finally:
         db.close()
 @app.get("/get_completed_simulations")
-def get_completed_simulations(
+async def get_completed_simulations(
     user_id: int,
+    user_uuid:str,
     job_type: str,
     parent_simulation_id: int | None = None,
-    x_api_key: str = Header(default=None)
+    x_api_key: str = Header(default=None),
+    authorization: str | None = Header(default=None)
 ):
-    if not FRONT_FASTAPI_API_KEY or x_api_key != FRONT_FASTAPI_API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
+
+    await verify_api_key(x_api_key,FRONT_FASTAPI_API_KEY)
+    user_uuid= await check_authorization(authorization,user_uuid)
 
     db, cursor = connect_db()
 
     try:
+        verify_user_id(cursor, user_id, user_uuid)
+
         files = get_completed_user_simulation(
             db,
             cursor,
@@ -376,6 +465,9 @@ def get_completed_simulations(
         )
 
         return {"completed_files": files}
+
+    except HTTPException:
+        raise
 
     except Exception as e:
         print(e)
@@ -387,17 +479,18 @@ def get_completed_simulations(
     finally:
         db.close()
 @app.get("/get_simulation_config")
-def get_simulation_config(user_id: int, simulation_id: int,x_api_key: str = Header(default=None)):
-    if not FRONT_FASTAPI_API_KEY or x_api_key != FRONT_FASTAPI_API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
+async def get_simulation_config(user_id: int,user_uuid:str, simulation_id: int,x_api_key: str = Header(default=None),
+                              authorization: str | None = Header(default=None)):
+    
+    await verify_api_key(x_api_key,FRONT_FASTAPI_API_KEY)
+    user_uuid= await check_authorization(authorization,user_uuid)
 
 
     db, cursor = connect_db()
 
     try:
+        verify_user_id(cursor, user_id, user_uuid)
+
         file_path = get_simulation_config_path(
             db, cursor, user_id, simulation_id
         )
@@ -412,6 +505,9 @@ def get_simulation_config(user_id: int, simulation_id: int,x_api_key: str = Head
             status_code=404,
             detail=str(e)
         )
+
+    except HTTPException:
+        raise
 
     except Exception as e:
         raise HTTPException(
@@ -441,7 +537,7 @@ class NoiseParameters(BaseModel):
     number_of_buckets:int
 
 @app.post("/insert_noise_parameters")
-def submit_noise_parameter(
+async def submit_noise_parameter(
     data: NoiseParameters,
     x_api_key: str = Header(default=None)
 ):
@@ -476,20 +572,23 @@ def submit_noise_parameter(
         db.close()
 
 @app.get("/get_noise_config")
-def get_noise_config_endpoint(
+async def get_noise_config_endpoint(
     user_id: int,
+    user_uuid:str,
     simulation_id: int,
-    x_api_key: str = Header(default=None)
+    x_api_key: str = Header(default=None),
+    
+    authorization: str | None = Header(default=None)
+
 ):
-    if not FRONT_FASTAPI_API_KEY or x_api_key != FRONT_FASTAPI_API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
+    await verify_api_key(x_api_key,FRONT_FASTAPI_API_KEY)
+    user_uuid= await check_authorization(authorization,user_uuid)
 
     db, cursor = connect_db()
 
     try:
+        verify_user_id(cursor, user_id, user_uuid)
+
         config = get_noise_config(
             db, cursor, user_id, simulation_id
         )
@@ -506,20 +605,23 @@ def get_noise_config_endpoint(
         db.close()
     
 @app.get("/get_noise_spectrum")
-def get_noise_spectrum(
+async def get_noise_spectrum(
     user_id: int,
+    user_uuid:str,
     noise_simulation_id: int,
-    x_api_key: str = Header(default=None)
-):
-    if not FRONT_FASTAPI_API_KEY or x_api_key != FRONT_FASTAPI_API_KEY:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized"
-        )
+    x_api_key: str = Header(default=None),
+    authorization: str | None = Header(default=None)
 
+):
+    await verify_api_key(x_api_key,FRONT_FASTAPI_API_KEY)
+    
+    user_uuid= await check_authorization(authorization,user_uuid)
+    
     db, cursor = connect_db()
 
     try:
+        verify_user_id(cursor, user_id, user_uuid)
+
         data = get_spectrum_value(
             db, cursor, user_id, noise_simulation_id
         )
@@ -528,6 +630,9 @@ def get_noise_spectrum(
 
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+    except HTTPException:
+        raise
 
     except Exception as e:
         print(e)
@@ -538,3 +643,33 @@ def get_noise_spectrum(
 
     finally:
         db.close()
+        
+
+@app.get("/get_parent_simulation/{user_uuid}/{simulation_id}")
+async def get_parent_simulation_api(
+    user_uuid: str,
+    simulation_id: int,
+    x_api_key: str = Header(default=None)
+):
+
+    if not MNODE_API_KEY or x_api_key != MNODE_API_KEY:
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized"
+        )
+
+    db,cursor=connect_db()
+    
+    simulation = get_parent_simulation(
+        db,cursor,
+        user_uuid,
+        simulation_id
+    )
+
+    if simulation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Parent simulation not found"
+        )
+
+    return simulation

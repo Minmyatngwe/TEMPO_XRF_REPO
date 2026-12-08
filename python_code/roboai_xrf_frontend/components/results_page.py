@@ -6,12 +6,18 @@ import plotly.graph_objects as go
 import streamlit as st
 import requests
 from components.common import page_header
-from builder import _get_simulation_status
+from builder import _get_simulation_status,generate_viewer_access_token
 import json
+import jwt
+import secrets
+
+
 FRONT_FASTAPI_URL=st.secrets["backend"]["front_fastapi_url"]
 FRONT_FASTAPI_PORT=st.secrets["backend"]["front_fastapi_port"]
 
 FRONT_FASTAPI_API_KEY=st.secrets["api_keys"]["FRONT_FASTAPI_API_KEY"]
+NOISE_API_KEY=st.secrets["api_keys"]["NOISE_API_KEY"]
+
 
 host = st.secrets["backend"]["host"]
 port = st.secrets["backend"]["port"]
@@ -261,7 +267,6 @@ def apply_detector_noise(noise):
                         print(noise)
                         
                         noise.update({
-                            "user_id":st.session_state["user"][0],
                             "uuid":st.session_state["user"][-1],
                             "folder_name":st.session_state["latest_open"],
                             "file_name":noise_file_name,
@@ -271,9 +276,16 @@ def apply_detector_noise(noise):
                         
                         with st.spinner("Applying detector response..."):
                             try:
+                                    token=generate_viewer_access_token(st.session_state["user"][-1])
+
                                     response = requests.post(
                                         f"{base_url}/apply_detector_noise",
                                         json=noise,
+                                        headers={
+                                            "x-api-key":NOISE_API_KEY,
+                                            "Authorization":f"Bearer {token}"
+                                            
+                                        },
                                         timeout=30
                                     )
 
@@ -299,14 +311,18 @@ def apply_detector_noise(noise):
         _get_noise_progress()
 def get_simulation_config(simulation_id):
     try:
+        token=generate_viewer_access_token(st.session_state["user"][-1])
+        
         response = requests.get(
             f"http://{FRONT_FASTAPI_URL}:{FRONT_FASTAPI_PORT}/get_simulation_config",
             headers={
-                "x-api-key": FRONT_FASTAPI_API_KEY
+                "x-api-key": FRONT_FASTAPI_API_KEY,
+                "Authorization":f"Bearer {token}"
             },
             params={
                 "simulation_id": simulation_id,
-                "user_id": st.session_state["user"][0]
+                "user_id": st.session_state["user"][0],
+                "user_uuid":st.session_state["user"][-1]
             },
             timeout=10
         )
@@ -321,15 +337,18 @@ def get_simulation_config(simulation_id):
         st.error(str(e))
         return None
 def request_noise_spectrum(noise_id):
+    token=generate_viewer_access_token(st.session_state["user"][-1])
 
     response = requests.get(
         f"http://{FRONT_FASTAPI_URL}:{FRONT_FASTAPI_PORT}/get_noise_spectrum",
         headers={
-            "x-api-key": FRONT_FASTAPI_API_KEY
+            "x-api-key": FRONT_FASTAPI_API_KEY,
+            "Authorization":f"Bearer {token}"
         },
         params={
             "user_id": st.session_state["user"][0],
-            "noise_simulation_id": noise_id
+            "noise_simulation_id": noise_id,
+            "user_uuid":st.session_state["user"][-1]
         },
         timeout=10
     )
@@ -409,26 +428,33 @@ def request_complted_file(
     job_type,
     parent_simulation_id=None
 ):
+    token=generate_viewer_access_token(st.session_state["user"][-1])
     return requests.get(
         f"http://{FRONT_FASTAPI_URL}:{FRONT_FASTAPI_PORT}/get_completed_simulations",
         headers={
-            "x-api-key": FRONT_FASTAPI_API_KEY
+            "x-api-key": FRONT_FASTAPI_API_KEY,
+            "Authorization":f"Bearer {token}"
         },
         params={
             "user_id": st.session_state["user"][0],
+             "user_uuid":st.session_state["user"][-1],
             "job_type": job_type,
             "parent_simulation_id": parent_simulation_id
         },
         timeout=10
     )
 def request_noise_config(simulation_id):
+    token=generate_viewer_access_token(st.session_state["user"][-1])
+
     response = requests.get(
         f"http://{FRONT_FASTAPI_URL}:{FRONT_FASTAPI_PORT}/get_noise_config",
         headers={
-            "x-api-key": FRONT_FASTAPI_API_KEY
+            "x-api-key": FRONT_FASTAPI_API_KEY,
+            "Authorization":f"Bearer {token}"
         },
         params={
             "user_id": st.session_state["user"][0],
+            "user_uuid":st.session_state["user"][-1],
             "simulation_id": simulation_id
         },
         timeout=10

@@ -22,7 +22,22 @@ from roboaixrf import (
     Physics,
     RoboAiXrfSimulation,
 )
-from database.database_function import connect_db
+from database.database_function import connect_db,finland_now
+from datetime import timedelta
+import jwt
+JWT_API_KEY=st.secrets["api_keys"]["JWT_API_KEY"]
+
+def generate_viewer_access_token(user_uuid: str) -> str:
+    return jwt.encode(
+        {
+            "user_uuid": user_uuid,
+            "exp":finland_now()+timedelta(minutes=5)
+            
+        },
+        key=JWT_API_KEY,
+        algorithm="HS256"
+    )
+
 def _get_simulation_status(job_type="SIMULATION"):
 
     db, cursor = connect_db()
