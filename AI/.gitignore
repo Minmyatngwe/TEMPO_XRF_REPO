@@ -1,9 +1,0 @@
-__pycache__/
-*.py[cod]
-data/
-runs/
-.gpu-state.json
-*.tmp
-!tests/
-!tests/*.py
-
