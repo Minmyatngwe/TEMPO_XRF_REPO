@@ -115,9 +115,9 @@ def _read_comparison_spectrum(uploaded_file):
 
     return energy[order], counts[order]
 
-def selected_expander(key,i):
+def selected_expander(key, name, i):
     if st.session_state.get(key):
-        st.session_state["latest_open"]=key
+        st.session_state["latest_open"]=name
         st.session_state["simulation_id"]=i
     
 
@@ -261,7 +261,9 @@ def apply_detector_noise(noise):
                     "number_of_buckets": int(buckets),
                 }
             )
-            if len(st.session_state["available_nodes"])>1:
+            available_nodes = st.session_state.get("available_nodes") or []
+
+            if len(available_nodes) > 1:
 
                 try:
                         print(noise)
@@ -296,7 +298,9 @@ def apply_detector_noise(noise):
                                     st.rerun()
 
                             except requests.HTTPError:
-                                    st.error(f"Submission failed: {response.json()["detail"]}")
+                                    st.error(
+                                        f"Submission failed: {response.json().get('detail', 'unknown error')}"
+                                    )
 
                             except requests.RequestException as exc:
                                     st.error(f"Connection error: {exc}")
@@ -305,7 +309,10 @@ def apply_detector_noise(noise):
                 except Exception as exc:
                     st.exception(exc)
             else:
-                st.error("At least 1 computational node need to be available")
+                st.error(
+                    "At least two available compute nodes are required "
+                    "to apply the detector response."
+                )
                 return None
             
         _get_noise_progress()
@@ -551,24 +558,30 @@ def render_results_page():
         for f in files:
             file_name=f["file_name"]
             simulation_id=f["simulation_id"]
-            expander=st.expander(f"📁 {file_name}",key=file_name,on_change=lambda k=file_name,i=simulation_id:selected_expander(k,i))
+            expander_key=f"simulation_folder_{simulation_id}"
+            expander=st.expander(
+                f"📁 {file_name}",
+                key=expander_key,
+                on_change=lambda k=expander_key, n=file_name, i=simulation_id: selected_expander(k, n, i),
+            )
             with expander:
-                if st.button("show config.json",key=f"{file_name}_btn"):
+                if st.button("show config.json",key=f"simulation_config_{simulation_id}"):
                     config=get_simulation_config(simulation_id)
                     
                     if config is not None:
                         show_config(config, file_name, simulation_id)
         
         latest_selected_simulation=st.session_state.get("latest_open")
-        if latest_selected_simulation:
+        if latest_selected_simulation and st.session_state.get("simulation_id") is not None:
+            selected_simulation_id = int(st.session_state["simulation_id"])
             st.markdown(f"""
             <style>
-            .st-key-{latest_selected_simulation} details[open] {{
+            .st-key-simulation_folder_{selected_simulation_id} details[open] {{
                 border: 1px solid #22c55e;
                 background-color: rgba(34, 197, 94, 0.08);
             }}
 
-            .st-key-{latest_selected_simulation} details[open] summary {{
+            .st-key-simulation_folder_{selected_simulation_id} details[open] summary {{
                 background-color: rgba(34, 197, 94, 0.15);
                 color: #22c55e;
             }}

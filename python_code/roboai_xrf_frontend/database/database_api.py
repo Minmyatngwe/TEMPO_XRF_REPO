@@ -133,6 +133,7 @@ class SimulationRequest(BaseModel):
     simulation_status: str
 
     submitted_at: str
+    random_seed: int = 42
 
     beam_on: int
     cpus: int
@@ -183,6 +184,7 @@ async def submit_simulation(
             merge_status=data.merge_status,
             simulation_status=data.simulation_status,
             submitted_at=data.submitted_at,
+            random_seed=data.random_seed,
             beam_on=data.beam_on,
             cpus=data.cpus,
             n_nodes=data.n_nodes,

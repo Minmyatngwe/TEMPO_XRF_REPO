@@ -267,6 +267,7 @@ def _render_run_settings(run):
                     "run_name": run_name.strip(),
                     "beam_on": int(beam_on),
                     "number_of_thread": int(workers),
+                    "random_seed": int(random_seed),
                 })
 
                 st.success("Run settings saved.")
@@ -493,7 +494,7 @@ def _launch_geant4_run(run, selected_nodes, chunks_per_node):
 
         sim = st.session_state.simulation
         selected_beam_on = int(run["beam_on"])
-        response,_=request_simulation(sim,is_vis=False,beam_on=selected_beam_on,number_of_threads=int(run["number_of_thread"]),cluster_nodes=len(selected_nodes),cluster_chunks_per_node=chunks_per_node)
+        response,_=request_simulation(sim,is_vis=False,beam_on=selected_beam_on,number_of_threads=int(run["number_of_thread"]),cluster_nodes=len(selected_nodes),cluster_chunks_per_node=chunks_per_node,random_seed=int(run.get("random_seed", 42)))
         if not response.ok:
             st.error(response.json().get("detail", "Failed to launch Geant4 simulation."))
             return
@@ -556,7 +557,7 @@ def _render_generated_configuration():
 def render_run_page():
     cfg = st.session_state.ui_config
     run = cfg["run"]
-    run["random_seed"]=42
+    run.setdefault("random_seed", 42)
     if st.session_state["user"][2].strip() != "admin":
         run["number_of_thread"] = 75
 

@@ -85,6 +85,7 @@ def simulation_submitted(
     merge_status,
     simulation_status,
     submitted_at,
+    random_seed,
     beam_on,
     cpus,
     n_nodes,
@@ -104,6 +105,7 @@ def simulation_submitted(
             merge_status,
             simulation_status,
             submitted_at,
+            random_seed,
             beam_on,
             cpus,
             n_nodes,
@@ -114,7 +116,7 @@ def simulation_submitted(
             job_type,
             parent_simulation_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)
     """, (
         user_id,
         slurm_job_id,
@@ -122,6 +124,7 @@ def simulation_submitted(
         merge_status,
         simulation_status,
         submitted_at,
+        random_seed,
         beam_on,
         cpus,
         n_nodes,
