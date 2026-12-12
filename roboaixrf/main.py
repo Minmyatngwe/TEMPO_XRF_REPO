@@ -21,7 +21,11 @@ from tqdm import tqdm
 import re 
 import sys
 import json
+from typing import Dict
 from urllib.parse import urlencode
+from copy import deepcopy
+from pathlib import Path
+import json
 class RoboAiXrfSimulation(BaseModel):
     """
     RoboAI XRF simulation controller.
@@ -92,14 +96,39 @@ class RoboAiXrfSimulation(BaseModel):
     @property
     def get_latest_tqdm_output(self)->str|None:
         return self._tqdm_output
+
+
     @classmethod
-    def from_config(cls, config_file: str | Path):
+    def from_config(
+        cls,
+        config_file: str | Path | dict,
+        config_path: str | Path | None = None
+    ):
+        if isinstance(config_file, (str, Path)):
 
-        config_file = Path(config_file).resolve()
+            config_file = Path(config_file).resolve()
 
-        data = json.loads(
-            config_file.read_text(encoding="utf-8")
-        )
+            data = json.loads(
+                config_file.read_text(encoding="utf-8")
+            )
+
+            config_path = config_file.parent
+
+        elif isinstance(config_file, dict):
+
+            data = deepcopy(config_file)
+
+            if config_path is None:
+                raise ValueError(
+                    "config_path must be provided when loading from a dictionary"
+                )
+
+            config_path = Path(config_path).resolve()
+
+        else:
+            raise TypeError(
+                f"Expected a file path or dict, got {type(config_file)}"
+            )
 
         world = data.pop("world")
         data.update(world)
@@ -108,11 +137,11 @@ class RoboAiXrfSimulation(BaseModel):
             data,
             context={"factory": True}
         )
+
         return cls(
             config=config,
-            config_path=config_file.parent
-        )
-
+            config_path=config_path
+        )            
     def model_post_init(self, __context) -> None:
         self.config.validate_complete()
 

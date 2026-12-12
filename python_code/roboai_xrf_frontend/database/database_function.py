@@ -1,83 +1,259 @@
 
+import hashlib
+import os
+import secrets
 import sqlite3
-from datetime import datetime
-from zoneinfo import ZoneInfo
+import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
-import numpy as np
-import jwt
+from zoneinfo import ZoneInfo
 
+import numpy as np
+from dotenv import load_dotenv
+from fastapi import HTTPException
+
+from database.limit import USER_LIMITS
+
+load_dotenv()
+SESSION_LIFETIME = int(os.environ["SESSION_LIFETIME"])
 FINLAND_TZ = ZoneInfo("Europe/Helsinki")
-DATABASE_PATH = Path(__file__).resolve().parent / "roboai_xrf.db"
+DATABASE_PATH = Path(__file__).resolve().parent / "roboai_xrf_user.db"
+
+
+# Connection and common helpers
+
+
+def connect_db():
+    db = sqlite3.connect(DATABASE_PATH, timeout=30)
+    cursor = db.cursor()
+
+    return db, cursor
+
+
 def finland_now():
     return datetime.now(FINLAND_TZ)
 
-def insert_new_user(db,cursor,name,email,google_subid,uuid,created_at):
-    cursor.execute("""
-                   
-                   INSERT INTO users(name,email,google_subid,uuid,created_at)
-                   VALUES(?,?,?,?,?)
-                   
-                   """,(name,email,google_subid,uuid,created_at))
-    db.commit()
+
+def fetch_one_dict(cursor) -> dict | None:
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    columns = [column[0] for column in cursor.description]
+    return dict(zip(columns, row))
 
 
-def check_user_exist(cursor,google_subid):
-    cursor.execute("""
-               SELECT id,name,role,email,google_subid,uuid
-               FROM users
-               WHERE google_subid=?
-               
-               """,(google_subid,))
-    user=cursor.fetchone()
-    if user:
-        return True,user
-    
-    else:
-        return False,None
-    
+# User sessions and SDK tokens
 
-def last_login(db,cursor,user_id,time):
+
+def create_guest_new_session(cursor):
+
+    user_uuid = uuid.uuid4().hex
+
     cursor.execute(
         """
-        INSERT INTO loginsection(user_id,log_in_time)
-        VALUES(?,?)
-        
-        """,(user_id,time)
-        
+        INSERT INTO users (uuid)
+        VALUES (?)
+        """,
+        (user_uuid,)
     )
-    db.commit()
-    
-def check_daily_quota(db,cursor,user_id,today):
-    try:
-        cursor.execute(
-            """
-            INSERT INTO daily_quotas
-            (user_id,date,limit_seconds)
-            VALUES(?,?,?)
-            ON CONFLICT(user_id,date)
-            DO UPDATE SET
-            used_seconds = used_seconds + excluded.used_seconds
-            
-            """,(user_id,today,10800)
-            
+
+    user_id = cursor.lastrowid
+
+    session_token = secrets.token_urlsafe(32)
+
+    session_hash = hashlib.sha256(
+        session_token.encode("utf-8")
+    ).hexdigest()
+
+    cursor.execute(
+        """
+        INSERT INTO user_sessions (
+            user_id,
+            session_hash,
+            expires_at
         )
-        db.commit()
-    except sqlite3.IntegrityError:
-        pass
-    
+        VALUES (?, ?, unixepoch() + ?)
+        """,
+        (user_id, session_hash, SESSION_LIFETIME)
+    )
+
+    return session_token
+
+
+def get_user_session(cursor, session_token):
+
+    if not session_token:
+        return None
+
+    session_hash = hashlib.sha256(
+        session_token.encode("utf-8")
+    ).hexdigest()
 
     cursor.execute(
         """
-        SELECT limit_seconds,used_seconds,reserved_seconds
-        FROM daily_quotas
-        WHERE user_id=? AND date=?
-        """,(user_id,today)
-        
+        SELECT u.*
+        FROM users AS u
+        INNER JOIN user_sessions AS s
+            ON u.id = s.user_id
+
+        WHERE s.session_hash = ?
+            AND s.expires_at > unixepoch()
+            AND u.is_active = 1
+        """,
+        (session_hash,)
     )
-    
-    return cursor.fetchone()
+
+    return fetch_one_dict(cursor)
+
+
+def get_user_by_uuid(cursor, user_uuid: str) -> dict:
+    cursor.execute(
+        "SELECT * FROM users WHERE uuid = ?",
+        (user_uuid,)
+    )
+    user = fetch_one_dict(cursor)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+def generate_api_token(db, cursor, user_id, name, expires_day):
+
+    api_token=secrets.token_urlsafe(32)
+
+    token_hash=hashlib.sha256(api_token.encode("utf-8")).hexdigest()
+
+    created_date=finland_now()
+    expires_date=created_date+timedelta(days=expires_day)
+
+    cursor.execute("""
+
+    INSERT INTO api_tokens(user_id,name,token_hash,created_at,expires_at)
+
+    VALUES(?,?,?,?,?)
+
+    """,(user_id,name,token_hash,created_date.isoformat(),expires_date.isoformat())
+    )
+    db.commit()
+
+    return api_token
+
+
+def verify_token(cursor, api_token: str) -> dict:
+    token_hash = hashlib.sha256(
+        api_token.encode("utf-8")
+    ).hexdigest()
+
+    cursor.execute(
+        """
+        SELECT u.*
+        FROM api_tokens AS t
+        INNER JOIN users AS u ON t.user_id = u.id
+        WHERE t.token_hash = ?
+        AND t.revoked_at IS NULL
+        AND t.expires_at > CURRENT_TIMESTAMP
+        """,
+        (token_hash,)
+    )
+
+    user = cursor.fetchone()
+
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired API token"
+        )
+
+    columns = [column[0] for column in cursor.description]
+    user = dict(zip(columns, user))
+
+    cursor.execute(
+        """
+        UPDATE api_tokens
+        SET last_used_at = CURRENT_TIMESTAMP
+        WHERE token_hash = ?
+        """,
+        (token_hash,)
+    )
+
+    return user
+
+
+# Computation quota
+
+
+def get_or_create_daily_quota(cursor, user, date):
+
+    user_id = user["id"]
+
+    limit_seconds = USER_LIMITS[user["role"]]["daily_seconds"]
+
+    cursor.execute(
+        """
+        INSERT INTO daily_quotas (
+            user_id,
+            date,
+            limit_seconds
+        )
+        VALUES (?, ?, ?)
+
+        ON CONFLICT(user_id, date)
+        DO NOTHING
+        """,
+        (user_id, date, limit_seconds)
+    )
+
+    cursor.execute(
+        """
+        SELECT *
+        FROM daily_quotas
+        WHERE user_id = ? AND date = ?
+        """,
+        (user_id, date)
+    )
+
+    return fetch_one_dict(cursor)
+
+
+def get_quota(db, cursor, user_uuid: str):
+
+    cursor.execute(
+        """
+        SELECT
+            users.id,
+            users.role,
+            daily_quotas.limit_seconds,
+            daily_quotas.used_seconds
+        FROM users
+        INNER JOIN daily_quotas
+            ON users.id = daily_quotas.user_id
+        WHERE users.uuid = ?
+            AND daily_quotas.date = ?
+            AND users.is_active=1
+        """,
+        (user_uuid, finland_now().date().isoformat())
+    )
+
+    return fetch_one_dict(cursor)
+
+
+def update_usage_quota(
+    db, cursor, user_id, today, used_seconds
+):
+    cursor.execute("""
+        UPDATE daily_quotas
+        SET used_seconds = used_seconds + ?
+        WHERE user_id = ? AND date = ?
+        RETURNING *
+    """, (used_seconds, user_id, today))
+
+    return fetch_one_dict(cursor)
+
+
+# Job registration and lookup
+
+
 def simulation_submitted(
-    db,
     cursor,
     user_id,
     slurm_job_id,
@@ -90,6 +266,7 @@ def simulation_submitted(
     cpus,
     n_nodes,
     node_names,
+    random_seed,
     file_path,
     shards_count,
     partition,
@@ -97,7 +274,8 @@ def simulation_submitted(
     parent_simulation_id
 ):
 
-    cursor.execute("""
+    cursor.execute(
+        """
         INSERT INTO simulations (
             user_id,
             slurm_job_id,
@@ -110,6 +288,7 @@ def simulation_submitted(
             cpus,
             n_nodes,
             node_names,
+            random_seed,
             file_path,
             shards_count,
             partition,
@@ -146,13 +325,52 @@ def get_latest_simulation_by_user(cursor, user_id):
     cursor.execute("""
         SELECT *
         FROM simulations
-        WHERE user_id = ?
-        AND UPPER(status) IN ('RUNNING', 'PENDING', 'MERGING')
-        ORDER BY submitted_at DESC
-        LIMIT 1
-    """, (user_id,))
+        WHERE slurm_job_id = ?
+            AND (
+                UPPER(status) IN ('PENDING', 'RUNNING')
+                OR UPPER(simulation_status) IN ('PENDING', 'RUNNING')
+                OR UPPER(merge_status) IN ('PENDING', 'RUNNING')
+            )
+        """,
+        (job_id,)
+    )
 
-    return cursor.fetchone()
+    return fetch_one_dict(cursor)
+
+
+def check_simulation_ownership(cursor, job_id, user_uuid):
+
+    cursor.execute(
+        """
+        SELECT s.*
+        FROM simulations AS s
+        INNER JOIN users AS u
+            ON u.id = s.user_id
+        WHERE s.slurm_job_id = ? AND u.uuid = ?
+        """,
+        (job_id, user_uuid)
+    )
+
+    return fetch_one_dict(cursor)
+
+
+def get_parent_simulation(cursor, parent_simulation_id, user_uuid):
+
+    cursor.execute(
+        """
+        SELECT s.*
+        FROM simulations AS s
+        INNER JOIN users AS u
+            ON s.user_id = u.id
+        WHERE s.id = ?
+            AND u.uuid = ?
+            AND s.job_type = 'SIMULATION'
+        """,
+        (parent_simulation_id, user_uuid)
+    )
+
+    return fetch_one_dict(cursor)
+
 
 def update_simulation_status(
     db,
@@ -206,46 +424,33 @@ def update_simulation_status(
         job_id
     ))
 
-    simulation = cursor.fetchone()
-
-    if simulation:
-        columns = [column[0] for column in cursor.description]
-        simulation = dict(zip(columns, simulation))
-
-        return simulation
-
-    return None
-     
-def update_usage_quota(
-    db, cursor, user_id, today, used_seconds
-):
-    cursor.execute("""
-        UPDATE daily_quotas
-        SET used_seconds = used_seconds + ?
-        WHERE user_id = ? AND date = ?
-        RETURNING *
-    """, (used_seconds, user_id, today))
+    return fetch_one_dict(cursor)
 
 
-    
-    result = cursor.fetchone()
-    if result:
-        columns = [column[0] for column in cursor.description]
-        return dict(zip(columns, result))
-    
-def update_status_reason(
-    db, cursor, slurm_job_id, status, reason
-):
-    cursor.execute("""
+def update_status_reason(cursor, slurm_job_id, status, reason):
+    """Legacy status callback. Preserve NULL merge status for jobs without merging."""
+    cursor.execute(
+        """
         UPDATE simulations
         SET simulation_status = ?,
             reason = ?,
-            merge_status=?
-            
+            merge_status = CASE WHEN merge_job_id IS NULL THEN NULL ELSE ? END
         WHERE slurm_job_id = ?
-    """, (status, reason, status,slurm_job_id))
-    db.commit()
-    
+        """,
+        (status, reason, status, slurm_job_id),
+    )
+
+
+def set_simulation_reason(cursor, slurm_job_id, reason):
+    """Record a reason without changing the state reported by Slurm."""
+    cursor.execute(
+        "UPDATE simulations SET reason = ? WHERE slurm_job_id = ?",
+        (reason, slurm_job_id),
+    )
+
+
+# Result metadata and noise parameters
+
 
 def get_completed_user_simulation(
     db,
@@ -279,28 +484,6 @@ def get_completed_user_simulation(
         }
         for row in cursor.fetchall()
     ]
-def get_simulation_config_path(db, cursor, user_id: int, simulation_id: int):
-    cursor.execute(
-        """
-        SELECT file_path
-        FROM simulations
-        WHERE user_id = ? AND id = ?
-        """,
-        (user_id, simulation_id)
-    )
-
-    row = cursor.fetchone()
-
-    if row is None:
-        raise ValueError("Simulation could not be found")
-
-    return Path(row[0]) / "config.json"
-    
-def connect_db():
-    db = sqlite3.connect(DATABASE_PATH, timeout=30)
-    cursor = db.cursor()
-
-    return db, cursor
 
 
 def insert_noise_parameters(
@@ -345,7 +528,8 @@ def insert_noise_parameters(
             data.number_of_buckets
         )
     )
-    
+
+
 def get_noise_config(db, cursor, user_id, simulation_id):
 
     cursor.execute(
@@ -362,14 +546,109 @@ def get_noise_config(db, cursor, user_id, simulation_id):
         (user_id, simulation_id)
     )
 
+    return fetch_one_dict(cursor)
+
+
+# Legacy functions — retained until external callers and old schema are checked
+
+
+def insert_new_user(db, cursor, name, email, google_subid, uuid, created_at):
+    cursor.execute("""
+
+                   INSERT INTO users(name,email,google_subid,uuid,created_at)
+                   VALUES(?,?,?,?,?)
+
+                   """,(name,email,google_subid,uuid,created_at))
+    db.commit()
+
+
+def check_user_exist(cursor, google_subid):
+    cursor.execute("""
+               SELECT id,name,role,email,google_subid,uuid
+               FROM users
+               WHERE google_subid=?
+
+               """,(google_subid,))
+    user=cursor.fetchone()
+    if user:
+        return True,user
+
+    else:
+        return False,None
+
+
+def last_login(db, cursor, user_id, time):
+    cursor.execute(
+        """
+        INSERT INTO loginsection(user_id,log_in_time)
+        VALUES(?,?)
+
+        """,(user_id,time)
+
+    )
+    db.commit()
+
+
+def check_daily_quota(db, cursor, user_id, today):
+    try:
+        cursor.execute(
+            """
+            INSERT INTO daily_quotas
+            (user_id,date,limit_seconds)
+            VALUES(?,?,?)
+            ON CONFLICT(user_id,date)
+            DO UPDATE SET
+            used_seconds = used_seconds + excluded.used_seconds
+
+            """,(user_id,today,10800)
+
+        )
+        db.commit()
+    except sqlite3.IntegrityError:
+        pass
+
+    cursor.execute(
+        """
+        SELECT limit_seconds,used_seconds,reserved_seconds
+        FROM daily_quotas
+        WHERE user_id=? AND date=?
+        """,(user_id,today)
+
+    )
+
+    return cursor.fetchone()
+
+
+def get_latest_simulation_by_user(cursor, user_id):
+    cursor.execute("""
+        SELECT *
+        FROM simulations
+        WHERE user_id = ?
+        AND UPPER(status) IN ('RUNNING', 'PENDING', 'MERGING')
+        ORDER BY submitted_at DESC
+        LIMIT 1
+    """, (user_id,))
+
+    return cursor.fetchone()
+
+
+def get_simulation_config_path(db, cursor, user_id: int, simulation_id: int):
+    cursor.execute(
+        """
+        SELECT file_path
+        FROM simulations
+        WHERE user_id = ? AND id = ?
+        """,
+        (user_id, simulation_id)
+    )
+
     row = cursor.fetchone()
 
     if row is None:
-        return None
+        raise ValueError("Simulation could not be found")
 
-    columns = [col[0] for col in cursor.description]
+    return Path(row[0]) / "config.json"
 
-    return dict(zip(columns, row))
 
 def get_spectrum_value(db, cursor, user_id, noise_simulation_id):
 
@@ -396,29 +675,4 @@ def get_spectrum_value(db, cursor, user_id, noise_simulation_id):
         return {
             key: data[key].tolist()
             for key in data.files
-        }    
-    
-    
-    
-
-def get_parent_simulation(db,cursor,user_uuid,simulation_id):
-        cursor.execute(
-            """
-            
-            SELECT s.*
-            FROM simulations AS s
-            INNER JOIN users AS u
-            ON u.id=s.user_id
-            WHERE u.uuid=? AND s.id=? AND s.job_type="SIMULATION"
-            
-            
-            
-            """,
-            (user_uuid,simulation_id)
-        )
-        
-        result=cursor.fetchone()
-        if result:
-            columns = [column[0] for column in cursor.description]
-            return dict(zip(columns, result))
-        
+        }

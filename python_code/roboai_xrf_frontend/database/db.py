@@ -104,6 +104,22 @@ CREATE TABLE IF NOT EXISTS simulations (
         REFERENCES simulations(id)
         ON DELETE CASCADE
 );
+
+
+    CREATE TABLE IF NOT EXISTS api_tokens(
+        
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT DEFAULT NULL,
+        last_used_at TEXT DEFAULT NULL,
+        
+        FOREIGN KEY(user_id) REFERENCES users(id) 
+        
+    )
     """
     
 )
