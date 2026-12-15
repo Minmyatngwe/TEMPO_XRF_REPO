@@ -1,11 +1,19 @@
-from pydantic import BaseModel, model_validator, ValidationInfo,ConfigDict,Field,validate_call
-from .placement import Placement
-from .material import Material
-from .filter import Filter,SpekpyFilter
-from .window import TubeWindow
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    model_validator,
+    validate_call,
+)
+
+from .filter import Filter, SpekpyFilter
+from .placement import Placement
+from .window import TubeWindow
 
 
 class TubePlacement(BaseModel):
@@ -17,7 +25,7 @@ class TubePlacement(BaseModel):
     ----------
     focal_spot_to_sample_distance_mm : float
         Distance from the X-ray tube focal spot to the sample in millimeters.
-    
+
     tube_window_to_sample_distance_mm : float
         Distance from the tube window to the sample in millimeters.
 
@@ -29,14 +37,15 @@ class TubePlacement(BaseModel):
     """
 
     focal_spot_to_sample_distance_mm: float
-    tube_window_to_sample_distance_mm:float
+    tube_window_to_sample_distance_mm: float
     elevation_deg: float
     azimuth_deg: float
-    
+
     def __str__(self):
         return f"TubePlacement({super().__str__()})"
+
+
 class XRayTube(BaseModel):
-    
     """
     Configuration model for an X-ray tube used in an XRF simulation.
 
@@ -83,58 +92,56 @@ class XRayTube(BaseModel):
     """
 
     model_config = ConfigDict(validate_assignment=False)
-    tube_window:TubeWindow|None=None
-    name:str 
-    tube_filters_geant4:list[Filter]=Field(default_factory=list)
-    tube_filter_spekpy:list[SpekpyFilter]=Field(default_factory=list)
-    tube_type:str|None="reflection"
-    target_thickness_um:float|None=0
-    
-    
-    placement:Placement
-    current_ma: float | None = Field(default=None,gt=0,allow_inf_nan=False)
-    voltage_kv: float | None = Field(default=None,gt=0,allow_inf_nan=False)
-    anode_angle_deg: float | None = Field(default=None,gt=0,allow_inf_nan=False)
+    tube_window: TubeWindow | None = None
+    name: str
+    tube_filters_geant4: list[Filter] = Field(default_factory=list)
+    tube_filter_spekpy: list[SpekpyFilter] = Field(default_factory=list)
+    tube_type: str | None = "reflection"
+    target_thickness_um: float | None = 0
+
+    placement: Placement
+    current_ma: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    voltage_kv: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    anode_angle_deg: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     anode_symbol: str | None = None
 
-    focal_spot_diameter_mm: float=Field(gt=0,allow_inf_nan=False)
-    tube_window_to_virtual_collimator_distance_mm: float=Field(gt=0,allow_inf_nan=False)
-    tube_collimator_radius_mm: float=Field(gt=0,allow_inf_nan=False)
-    tube_window_to_sample_distance_mm: float=Field(gt=0,allow_inf_nan=False)
+    focal_spot_diameter_mm: float = Field(gt=0, allow_inf_nan=False)
+    tube_window_to_virtual_collimator_distance_mm: float = Field(
+        gt=0, allow_inf_nan=False
+    )
+    tube_collimator_radius_mm: float = Field(gt=0, allow_inf_nan=False)
+    tube_window_to_sample_distance_mm: float = Field(gt=0, allow_inf_nan=False)
 
     spectrum_file_path: str | None = None
     is_spekpy_tube: bool = True
+
     @model_validator(mode="before")
     @classmethod
     def only_allowed_factory(cls, data, info: ValidationInfo):
 
         if not info.context or not info.context.get("factory"):
             raise ValueError(
-                "Create XRayTube using "
-                "XRayTube.create() or XRayTube.read_spectrum()"
+                "Create XRayTube using XRayTube.create() or XRayTube.read_spectrum()"
             )
 
         return data
+
     def validate_complete(self):
-        
+
         if self.tube_window is None:
             raise ValueError(
-                "Tube window is missing. "
-                "Create a TubeWindow and add it to the tube."
+                "Tube window is missing. Create a TubeWindow and add it to the tube."
             )
-        
-        
-        return self 
 
-    def model_post_init(self, __context):
+        return self
+
+    def model_post_init(self, __context, /):
         """
         Perform additional validation after Pydantic initialization.
         """
 
         if self.tube_collimator_radius_mm <= 0:
-            raise ValueError(
-                "Virtual tube collimator radius must be greater than 0"
-            )
+            raise ValueError("Virtual tube collimator radius must be greater than 0")
 
         # These parameters only exist/are relevant for a SpekPy tube.
         if self.is_spekpy_tube:
@@ -171,14 +178,10 @@ class XRayTube(BaseModel):
         path = Path(spectrum_file_path).resolve()
 
         if not path.is_file():
-            raise ValueError(
-                f"Spectrum file does not exist: {path}"
-            )
+            raise ValueError(f"Spectrum file does not exist: {path}")
 
         placement = Placement.face_sample(
-            distance_mm=(
-                tube_placement.focal_spot_to_sample_distance_mm
-            ),
+            distance_mm=(tube_placement.focal_spot_to_sample_distance_mm),
             elevation_deg=tube_placement.elevation_deg,
             azimuth_deg=tube_placement.azimuth_deg,
         )
@@ -196,17 +199,25 @@ class XRayTube(BaseModel):
                     tube_placement.tube_window_to_sample_distance_mm
                 ),
                 "placement": placement,
-                "is_spekpy_tube": False
+                "is_spekpy_tube": False,
             },
-            context={"factory": True}
+            context={"factory": True},
         )
+
     @classmethod
     @validate_call
-
-    def create(cls,name:str,current_ma:float,voltage_kv:float,anode_angle_deg:float,anode_symbol:str,focal_spot_diameter_mm:float,tube_collimator_radius_mm:float,
-               tube_window_to_virtual_collimator_distance_mm:float,
-                tube_placement:TubePlacement):
-        
+    def create(
+        cls,
+        name: str,
+        current_ma: float,
+        voltage_kv: float,
+        anode_angle_deg: float,
+        anode_symbol: str,
+        focal_spot_diameter_mm: float,
+        tube_collimator_radius_mm: float,
+        tube_window_to_virtual_collimator_distance_mm: float,
+        tube_placement: TubePlacement,
+    ):
         """
         Create and configure an X-ray tube.
 
@@ -256,11 +267,19 @@ class XRayTube(BaseModel):
             the focal-spot-to-sample distance.
         """
 
-        
-        placement=Placement.face_sample(distance_mm=tube_placement.focal_spot_to_sample_distance_mm,elevation_deg=tube_placement.elevation_deg,azimuth_deg=tube_placement.azimuth_deg)
-        
-        if(tube_placement.focal_spot_to_sample_distance_mm<tube_window_to_virtual_collimator_distance_mm):
-            raise ValueError("Collimator distance from sample should not be greater than focal spot to sample")
+        placement = Placement.face_sample(
+            distance_mm=tube_placement.focal_spot_to_sample_distance_mm,
+            elevation_deg=tube_placement.elevation_deg,
+            azimuth_deg=tube_placement.azimuth_deg,
+        )
+
+        if (
+            tube_placement.focal_spot_to_sample_distance_mm
+            < tube_window_to_virtual_collimator_distance_mm
+        ):
+            raise ValueError(
+                "Collimator distance from sample should not be greater than focal spot to sample"
+            )
         return cls.model_validate(
             {
                 "name": name,
@@ -276,12 +295,13 @@ class XRayTube(BaseModel):
                 "placement": placement,
                 "tube_window_to_virtual_collimator_distance_mm": (
                     tube_window_to_virtual_collimator_distance_mm
-                )
+                ),
             },
-            context={"factory": True}
+            context={"factory": True},
         )
+
     @validate_call
-    def set_window(self,value:TubeWindow):
+    def set_window(self, value: TubeWindow):
         """
         Attach a tube window to the X-ray tube.
 
@@ -291,9 +311,10 @@ class XRayTube(BaseModel):
             Tube window configuration to assign to the tube.
         """
 
-        self.tube_window=value
+        self.tube_window = value
+
     @validate_call
-    def add_filter_geant4(self,filter:Filter):
+    def add_filter_geant4(self, filter: Filter):
         """
         Add a physical Geant4 filter in front of the X-ray tube window.
 
@@ -312,12 +333,14 @@ class XRayTube(BaseModel):
             to the tube window.
         """
 
-
-        if filter.placement.position.reference!="tube_window":
-            raise ValueError("tube filter placement must be created using Placement.in_front_of_tube_window")
+        if filter.placement.position.reference != "tube_window":
+            raise ValueError(
+                "tube filter placement must be created using Placement.in_front_of_tube_window"
+            )
         self.tube_filters_geant4.append(filter)
+
     @validate_call
-    def add_filter_spekpy(self,value:dict):
+    def add_filter_spekpy(self, value: dict):
         """
         Add a SpekPy filter to the X-ray tube spectrum.
 
@@ -330,33 +353,27 @@ class XRayTube(BaseModel):
             - `thickness_mm`: filter thickness in millimeters.
         """
 
-        obj=SpekpyFilter(element=value["element"],thickness_mm=value["thickness_mm"])
+        obj = SpekpyFilter(element=value["element"], thickness_mm=value["thickness_mm"])
         self.tube_filter_spekpy.append(obj)
-        
-    
+
     def to_dict(self):
         return self.model_dump(exclude_none=True)
-    
+
     def __str__(self):
         return f"XrfTube({super().__str__()})"
-    
-    
+
     def _read(self, file_path: str | Path):
         file_path = Path(file_path).resolve()
 
         if not file_path.is_file():
-            raise ValueError(
-                f"Spectrum file does not exist: {file_path}"
-            )
+            raise ValueError(f"Spectrum file does not exist: {file_path}")
 
         if file_path.suffix.lower() not in {
             ".csv",
             ".txt",
             ".dat",
         }:
-            raise ValueError(
-                "Spectrum file must be .csv, .txt or .dat"
-            )
+            raise ValueError("Spectrum file must be .csv, .txt or .dat")
 
         # Supports:
         # 3.0,1.25e6
@@ -419,9 +436,7 @@ class XRayTube(BaseModel):
         )
 
         if len(df) < 2:
-            raise ValueError(
-                "Spectrum must contain at least two valid data points."
-            )
+            raise ValueError("Spectrum must contain at least two valid data points.")
 
         energy_kev = df["energy_kev"].to_numpy(dtype=float)
         intensity = df["intensity"].to_numpy(dtype=float)

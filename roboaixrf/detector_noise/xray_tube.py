@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from typing import Dict, List
-
 import numpy as np
 import spekpy as sp
-
 from pydantic import validate_call
 
 
@@ -13,11 +10,12 @@ def get_flu(
     voltage: float,
     anode_degree: float,
     anode_target_material: str,
-    filters: List[Dict],
+    filters: list[dict],
     source_to_tube_collimator_mm: float,
     tube_type: str,
     target_thickness_um: float = 0.0,
-    mas: float = 1.0,) -> tuple[np.ndarray, np.ndarray, float]:
+    mas: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray, float]:
     """
     Build a SpekPy tube spectrum and return:
 
@@ -39,9 +37,7 @@ def get_flu(
         raise ValueError("voltage must be greater than 0 kV.")
 
     if source_to_tube_collimator_mm <= 0:
-        raise ValueError(
-            "source_to_tube_collimator_mm must be greater than 0."
-        )
+        raise ValueError("source_to_tube_collimator_mm must be greater than 0.")
 
     if mas <= 0:
         raise ValueError("mas must be greater than 0.")
@@ -57,8 +53,7 @@ def get_flu(
     elif tube_type == "transmission":
         if target_thickness_um <= 0:
             raise ValueError(
-                "target_thickness_um must be greater than 0 "
-                "for a transmission tube."
+                "target_thickness_um must be greater than 0 for a transmission tube."
             )
 
         spectrum = sp.Spek(
@@ -82,11 +77,11 @@ def get_flu(
             filter_config["thickness_mm"],
         )
 
-    distance_cm = (source_to_tube_collimator_mm / 10.0)
+    distance_cm = source_to_tube_collimator_mm / 10.0
 
     # We deliberately keep this at 1 mAs because the normalized spectral
     # shape does not depend on current/time. This makes compile() stable.
-    
+
     energy_bin_kev, fluence_list = spectrum.get_spectrum(
         z=distance_cm,
         diff=False,
@@ -108,34 +103,22 @@ def get_flu(
     )
 
     if energy_bin_kev.size == 0:
-        raise ValueError(
-            "SpekPy returned an empty energy spectrum."
-        )
+        raise ValueError("SpekPy returned an empty energy spectrum.")
 
     if fluence_list.size != energy_bin_kev.size:
-        raise ValueError(
-            "SpekPy energy and fluence arrays have different lengths."
-        )
+        raise ValueError("SpekPy energy and fluence arrays have different lengths.")
 
     if not np.all(np.isfinite(fluence_list)):
-        raise ValueError(
-            "SpekPy returned non-finite spectrum values."
-        )
+        raise ValueError("SpekPy returned non-finite spectrum values.")
 
     if np.sum(fluence_list) <= 0:
-        raise ValueError(
-            "SpekPy returned zero total spectrum weight."
-        )
+        raise ValueError("SpekPy returned zero total spectrum weight.")
 
     if not np.isfinite(total_fluence_photons_cm2):
-        raise ValueError(
-            "SpekPy returned a non-finite total fluence."
-        )
+        raise ValueError("SpekPy returned a non-finite total fluence.")
 
     if total_fluence_photons_cm2 <= 0:
-        raise ValueError(
-            "SpekPy returned zero total fluence."
-        )
+        raise ValueError("SpekPy returned zero total fluence.")
 
     return (
         energy_bin_kev,

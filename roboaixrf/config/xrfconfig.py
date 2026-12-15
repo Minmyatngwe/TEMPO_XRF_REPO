@@ -1,42 +1,40 @@
-from  pydantic import BaseModel
-from .detectorConfig import Detector
-from .sampleConfig import Sample 
-from .xray_tube import XRayTube
-from .physics_engine import Physics
+from pydantic import BaseModel
+
+from .detector_config import Detector
 from .material import Material
+from .physics_engine import Physics
+from .sample_config import Sample
+from .xray_tube import XRayTube
+
 
 class XRFConfigure(BaseModel):
-    
     """
-        Main configuration model for an XRF simulation.
+    Main configuration model for an XRF simulation.
 
-        This class stores the global simulation settings together with the
-        detector, sample, X-ray tube, physics configuration, and reference
-        information.
+    This class stores the global simulation settings together with the
+    detector, sample, X-ray tube, physics configuration, and reference
+    information.
 
-        Components such as the detector, sample, and X-ray tube can be added
-        using the `add()` method. Before running a simulation,
-        `validate_complete()` should be called to ensure that all required
-        components have been configured.
+    Components such as the detector, sample, and X-ray tube can be added
+    using the `add()` method. Before running a simulation,
+    `validate_complete()` should be called to ensure that all required
+    components have been configured.
     """
 
-    world_material:Material 
-    
+    world_material: Material
+
     world_size_x_mm: float
     world_size_y_mm: float
-    world_size_z_mm: float    
-    
-    detector:Detector|None=None
-    sample:Sample|None=None
-    xray_tube:XRayTube|None=None
-    
-    
-    
-    #physics
-    physics:Physics=Physics()    
-    
-    def add(self,obj):
-        
+    world_size_z_mm: float
+
+    detector: Detector | None = None
+    sample: Sample | None = None
+    xray_tube: XRayTube | None = None
+
+    # physics
+    physics: Physics = Physics()
+
+    def add(self, obj):
         """
         Add a simulation component to the configuration.
 
@@ -53,15 +51,14 @@ class XRFConfigure(BaseModel):
             `Detector`, `Sample`, and `XRayTube`.
         """
 
-        if isinstance(obj,Detector):
-            self.detector=obj
-        
-        elif isinstance(obj,Sample):
-            self.sample=obj 
-        elif isinstance(obj,XRayTube):
-            self.xray_tube=obj
-            
-    
+        if isinstance(obj, Detector):
+            self.detector = obj
+
+        elif isinstance(obj, Sample):
+            self.sample = obj
+        elif isinstance(obj, XRayTube):
+            self.xray_tube = obj
+
     def validate_complete(self):
         """
         Validate that all required XRF simulation components are present.
@@ -74,7 +71,6 @@ class XRFConfigure(BaseModel):
             If the detector, sample, or X-ray tube has not been configured.
         """
 
-        
         if self.detector is None:
             raise ValueError("Detector is missing")
         if self.sample is None:
@@ -82,5 +78,3 @@ class XRFConfigure(BaseModel):
 
         if self.xray_tube is None:
             raise ValueError("Tube is missing")
-            
-    

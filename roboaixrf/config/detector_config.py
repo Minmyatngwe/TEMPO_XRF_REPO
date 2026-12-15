@@ -1,11 +1,13 @@
-from pydantic import BaseModel,model_validator,ConfigDict,validate_call,Field
-from .geometry import Geometry
-from .placement import Placement
-from .material import Material
-from .filter import Filter
+from pydantic import BaseModel, ConfigDict, Field, model_validator, validate_call
+
 from .collimator import Collimator
+from .filter import Filter
+from .geometry import Geometry
 from .housing import Housing
 from .internal_mask import Internal_mask
+from .material import Material
+from .placement import Placement
+
 
 class Detector(BaseModel):
     """
@@ -41,60 +43,56 @@ class Detector(BaseModel):
         Optional collimators positioned in front of the detector.
     """
 
-    name:str
-    geometry:Geometry
-    placement:Placement
-    material:Material
-    detector_filters:list[Filter]=Field(default_factory=list)
-    housing:Housing|None=None
-    internal_masks:list[Internal_mask]=Field(default_factory=list)
-    
-    detector_collimators:list[Collimator]=Field(default_factory=list)
+    name: str
+    geometry: Geometry
+    placement: Placement
+    material: Material
+    detector_filters: list[Filter] = Field(default_factory=list)
+    housing: Housing | None = None
+    internal_masks: list[Internal_mask] = Field(default_factory=list)
+
+    detector_collimators: list[Collimator] = Field(default_factory=list)
     model_config = ConfigDict(validate_assignment=True)
 
     @model_validator(mode="after")
     def check_geometry(self):
-        allowed_shape={
-            "Circular",
-            "Rectangular"
-        }
-        
-        if self.geometry.shape  not in allowed_shape:
-            raise ValueError(
-                    f"{self.geometry.shape} shape is not allowed for Detector"
-                )
+        allowed_shape = {"Circular", "Rectangular"}
 
-        return self    
+        if self.geometry.shape not in allowed_shape:
+            raise ValueError(f"{self.geometry.shape} shape is not allowed for Detector")
+
+        return self
+
     @validate_call
-    def add_filter(self,filter:Filter ):
-        if filter.placement.position.reference!="detector":
+    def add_filter(self, filter: Filter):
+        if filter.placement.position.reference != "detector":
             raise ValueError(
                 "Detector filter placement must be created using Placement.in_front_of_detector()"
             )
         self.detector_filters.append(filter)
+
     @validate_call
-    def add_collimator(self,collimator:Collimator):
-        if collimator.placement.position.reference!="detector":
+    def add_collimator(self, collimator: Collimator):
+        if collimator.placement.position.reference != "detector":
             raise ValueError(
                 "Detector collimator placement must be created using Placement.in_front_of_detector()"
             )
 
         self.detector_collimators.append(collimator)
+
     @validate_call
-    def add_internal_mask(self,internal_mask:Internal_mask):
-        
+    def add_internal_mask(self, internal_mask: Internal_mask):
+
         if self.housing is None:
             raise ValueError("Internal mask cannot be used without using housing")
-        
+
         self.internal_masks.append(internal_mask)
-        
+
     @validate_call
-    def add_housing(self,housing:Housing):
-        self.housing=housing
+    def add_housing(self, housing: Housing):
+        self.housing = housing
+
     @validate_call
     def to_dict(self):
-        
-        return self.model_dump(
-            exclude_none=True
-        )
-        
+
+        return self.model_dump(exclude_none=True)

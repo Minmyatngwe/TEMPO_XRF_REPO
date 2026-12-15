@@ -1,31 +1,32 @@
-
 from __future__ import annotations
 
-from pathlib import Path
-from typing import ClassVar, Sequence
-import numpy as np
-import plotly.graph_objects as go
-import subprocess
-import socket
-import time 
-from pydantic import BaseModel, PrivateAttr
-import os 
-import signal
-import threading
-from .config.xrfconfig import XRFConfigure
-from .config.write_json import write_json
-from .detector_noise.xray_tube import get_flu
-from .detector_noise.pipeline import apply_detectornoise
-from plotly.subplots import make_subplots
-from tqdm import tqdm
-import re 
-import sys
 import json
-from typing import Dict
-from urllib.parse import urlencode
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Sequence
+from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
-import json
+from typing import ClassVar
+
+import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from pydantic import BaseModel, PrivateAttr
+from tqdm import tqdm
+
+from .config.write_json import write_json
+from .config.xrfconfig import XRFConfigure
+from .detector_noise.pipeline import apply_detectornoise
+from .detector_noise.xray_tube import get_flu
+
+
 class RoboAiXrfSimulation(BaseModel):
     """
     RoboAI XRF simulation controller.
@@ -54,7 +55,7 @@ class RoboAiXrfSimulation(BaseModel):
 
     # Internal package path; this is not part of the user's simulation config.
     ROOTPATH: ClassVar[Path] = Path(__file__).resolve().parent
-    _total_run:int=PrivateAttr(default=0)
+    _total_run: int = PrivateAttr(default=0)
     _beam_on: int = PrivateAttr(default=0)
     _is_compiled: bool = PrivateAttr(default=False)
 
@@ -63,12 +64,10 @@ class RoboAiXrfSimulation(BaseModel):
 
     _last_mas: float | None = PrivateAttr(default=None)
     _last_incident_photons: float | None = PrivateAttr(default=None)
-    _run_done:threading.Event=PrivateAttr(    default_factory=threading.Event)
-    _tqdm_output:str|None=PrivateAttr(default="")
-    _job_id:int=PrivateAttr(default=-1)
-    
-    
-    
+    _run_done: threading.Event = PrivateAttr(default_factory=threading.Event)
+    _tqdm_output: str | None = PrivateAttr(default="")
+    _job_id: int = PrivateAttr(default=-1)
+
     @property
     def is_compiled(self) -> bool:
         return self._is_compiled
@@ -92,30 +91,23 @@ class RoboAiXrfSimulation(BaseModel):
     @property
     def last_incident_photons(self) -> float | None:
         return self._last_incident_photons
-    
-    @property
-    def get_latest_tqdm_output(self)->str|None:
-        return self._tqdm_output
 
+    @property
+    def get_latest_tqdm_output(self) -> str | None:
+        return self._tqdm_output
 
     @classmethod
     def from_config(
-        cls,
-        config_file: str | Path | dict,
-        config_path: str | Path | None = None
+        cls, config_file: str | Path | dict, config_path: str | Path | None = None
     ):
         if isinstance(config_file, (str, Path)):
-
             config_file = Path(config_file).resolve()
 
-            data = json.loads(
-                config_file.read_text(encoding="utf-8")
-            )
+            data = json.loads(config_file.read_text(encoding="utf-8"))
 
             config_path = config_file.parent
 
         elif isinstance(config_file, dict):
-
             data = deepcopy(config_file)
 
             if config_path is None:
@@ -126,23 +118,16 @@ class RoboAiXrfSimulation(BaseModel):
             config_path = Path(config_path).resolve()
 
         else:
-            raise TypeError(
-                f"Expected a file path or dict, got {type(config_file)}"
-            )
+            raise TypeError(f"Expected a file path or dict, got {type(config_file)}")
 
         world = data.pop("world")
         data.update(world)
 
-        config = XRFConfigure.model_validate(
-            data,
-            context={"factory": True}
-        )
+        config = XRFConfigure.model_validate(data, context={"factory": True})
 
-        return cls(
-            config=config,
-            config_path=config_path
-        )            
-    def model_post_init(self, __context) -> None:
+        return cls(config=config, config_path=config_path)
+
+    def model_post_init(self, __context, /) -> None:
         self.config.validate_complete()
 
         self.config_path = self.config_path.resolve()
@@ -150,7 +135,6 @@ class RoboAiXrfSimulation(BaseModel):
             parents=True,
             exist_ok=True,
         )
-    
 
     def _get_tube_inputs(self):
         """
@@ -167,48 +151,41 @@ class RoboAiXrfSimulation(BaseModel):
         """
         tube = self.config.xray_tube
         if tube is None:
-                raise ValueError("X-ray tube configuration is missing.")
+            raise ValueError("X-ray tube configuration is missing.")
 
         source_to_sample_mm = tube.placement.position.distance_mm
 
         window_to_sample_mm = tube.tube_window_to_sample_distance_mm
-    
+
         window_to_collimator_mm = tube.tube_window_to_virtual_collimator_distance_mm
 
-        tube_internal_length_mm = source_to_sample_mm- window_to_sample_mm
-        source_to_collimator_mm = tube_internal_length_mm+ window_to_collimator_mm
+        tube_internal_length_mm = source_to_sample_mm - window_to_sample_mm
+        source_to_collimator_mm = tube_internal_length_mm + window_to_collimator_mm
 
         if tube_internal_length_mm < 0:
-                raise ValueError(
-                    "Focal-spot-to-sample distance cannot be smaller "
-                    "than tube-window-to-sample distance."
-                )
-            
+            raise ValueError(
+                "Focal-spot-to-sample distance cannot be smaller "
+                "than tube-window-to-sample distance."
+            )
 
         if source_to_collimator_mm <= 0:
-                raise ValueError(
-                    "Focal-spot-to-collimator distance must be greater than 0."
-                )
+            raise ValueError(
+                "Focal-spot-to-collimator distance must be greater than 0."
+            )
 
         if tube.is_spekpy_tube:
-
-
-            filters = [
-                f.model_dump()
-                for f in tube.tube_filter_spekpy
-            ]
+            filters = [f.model_dump() for f in tube.tube_filter_spekpy]
 
             return tube.is_spekpy_tube, (tube, filters, source_to_collimator_mm)
         else:
-            spectrum_file_path=tube.spectrum_file_path
-            
+            spectrum_file_path = tube.spectrum_file_path
+
             if spectrum_file_path is None:
                 raise ValueError("Spectrum file path should not be none")
-            
-            return tube.is_spekpy_tube,(tube,spectrum_file_path)
-        
 
-    def write_spectrum_plot( self,energy_mev: np.ndarray, count: np.ndarray) -> Path:
+            return tube.is_spekpy_tube, (tube, spectrum_file_path)
+
+    def write_spectrum_plot(self, energy_mev: np.ndarray, count: np.ndarray) -> Path:
         """
         Write the source spectrum used by Geant4 for the browser visualizer.
 
@@ -237,13 +214,7 @@ class RoboAiXrfSimulation(BaseModel):
             template="plotly_white",
         )
 
-        output_file = (
-            self.ROOTPATH
-            / "vis"
-            / "public"
-            / "runs"
-            / "spectrum.json"
-        )
+        output_file = self.ROOTPATH / "vis" / "public" / "runs" / "spectrum.json"
 
         output_file.parent.mkdir(
             parents=True,
@@ -257,7 +228,14 @@ class RoboAiXrfSimulation(BaseModel):
 
         return output_file
 
-    def write_macro(self,beam_on: int,number_of_thread: int,print_display: int,random_seed:int=42,low_electron_kev:float=100) -> tuple[str, Path]:
+    def write_macro(
+        self,
+        beam_on: int,
+        number_of_thread: int,
+        print_display: int,
+        random_seed: int = 42,
+        low_electron_kev: float = 100,
+    ) -> tuple[str, Path]:
         if not self.is_compiled:
             raise RuntimeError("Call simulation.compile() first.")
 
@@ -270,29 +248,23 @@ class RoboAiXrfSimulation(BaseModel):
             raise ValueError("beam_on must be greater than 0.")
 
         if number_of_thread <= 0:
-            raise ValueError(
-                "number_of_thread must be greater than 0."
-            )
+            raise ValueError("number_of_thread must be greater than 0.")
 
         if print_display <= 0:
-            raise ValueError(
-                "print_display must be greater than 0."
-            )
+            raise ValueError("print_display must be greater than 0.")
 
         macro_lines = [
             f"/run/numberOfThreads {number_of_thread}",
             f"/process/em/lowestElectronEnergy {low_electron_kev} eV",
-            f"/run/initialize {random_seed+3434} {random_seed+1231}",
+            f"/run/initialize {random_seed + 3434} {random_seed + 1231}",
             "/gps/particle gamma",
             "/gps/ene/type User",
             "/gps/hist/type energy",
         ]
 
         # GPS uses these values as relative histogram weights.
-        for energy, fluence in zip(self._energy_bin,self._fluence_list):
-            macro_lines.append(
-                f"/gps/hist/point {energy} {fluence}"
-            )
+        for energy, fluence in zip(self._energy_bin, self._fluence_list):
+            macro_lines.append(f"/gps/hist/point {energy} {fluence}")
 
         macro_lines.extend(
             [
@@ -303,9 +275,7 @@ class RoboAiXrfSimulation(BaseModel):
 
         macro_text = "\n".join(macro_lines) + "\n"
 
-        macro_file_path = (
-            self.config_path / "run.mac"
-        )
+        macro_file_path = self.config_path / "run.mac"
 
         macro_file_path.write_text(
             macro_text,
@@ -323,57 +293,48 @@ class RoboAiXrfSimulation(BaseModel):
         Actual current/time scaling is done later in detector_noise()
         by calling SpekPy again with the user's requested mAs.
         """
-        is_spekpy_tube,other = self._get_tube_inputs()
+        is_spekpy_tube, other = self._get_tube_inputs()
         if is_spekpy_tube:
-            tube,filters,source_to_collimator_mm=other
-        
-            energy_bin_kev,fluence_list, _= get_flu(
-                            mas=1.0,
-                            voltage=tube.voltage_kv,
-                            anode_degree=tube.anode_angle_deg,
-                            anode_target_material=tube.anode_symbol,
-                            filters=filters,
-                            source_to_tube_collimator_mm=source_to_collimator_mm,
-                            tube_type=tube.tube_type,
-                            target_thickness_um=tube.target_thickness_um,
-                        )
+            tube, filters, source_to_collimator_mm = other
+
+            energy_bin_kev, fluence_list, _ = get_flu(
+                mas=1.0,
+                voltage=tube.voltage_kv,
+                anode_degree=tube.anode_angle_deg,
+                anode_target_material=tube.anode_symbol,
+                filters=filters,
+                source_to_tube_collimator_mm=source_to_collimator_mm,
+                tube_type=tube.tube_type,
+                target_thickness_um=tube.target_thickness_um,
+            )
         else:
-            tube,spectrum_file_path=other 
-            energy_bin_kev,fluence_list=tube._read(spectrum_file_path)
-            
-            
-            
-            
+            tube, spectrum_file_path = other
+            energy_bin_kev, fluence_list = tube._read(spectrum_file_path)
 
-
-        self._energy_bin = np.asarray(
-            energy_bin_kev,
-            dtype=np.float64,
-        ) / 1000.0 
+        self._energy_bin = (
+            np.asarray(
+                energy_bin_kev,
+                dtype=np.float64,
+            )
+            / 1000.0
+        )
 
         self._fluence_list = np.asarray(
             fluence_list,
             dtype=np.float64,
         )
 
-
         if self._energy_bin.size == 0:
             raise ValueError(" Returned no energy bins.")
 
         if self._fluence_list.size != self._energy_bin.size:
-            raise ValueError(
-                " Energy and fluence arrays have different lengths."
-            )
+            raise ValueError(" Energy and fluence arrays have different lengths.")
 
         if not np.all(np.isfinite(self._fluence_list)):
-            raise ValueError(
-                " Source spectrum contains non-finite values."
-            )
+            raise ValueError(" Source spectrum contains non-finite values.")
 
         if np.sum(self._fluence_list) <= 0:
-            raise ValueError(
-                " Source spectrum has zero total fluence."
-            )
+            raise ValueError(" Source spectrum has zero total fluence.")
 
         write_json(
             self.config,
@@ -384,31 +345,25 @@ class RoboAiXrfSimulation(BaseModel):
         self._last_mas = None
         self._last_incident_photons = None
         self._is_compiled = True
-    def port_is_open(self,port_number: int) -> bool:
+
+    def port_is_open(self, port_number: int) -> bool:
         with socket.socket(
             socket.AF_INET,
             socket.SOCK_STREAM,
         ) as sock:
-
             sock.settimeout(0.2)
 
-            return (
-                sock.connect_ex(
-                    ("127.0.0.1", port_number)
-                )
-                == 0
-            )
-    def generate_vis_file(self,beam_on:int=100,number_of_thread:int=10):
+            return sock.connect_ex(("127.0.0.1", port_number)) == 0
+
+    def generate_vis_file(self, beam_on: int = 100, number_of_thread: int = 10):
         if not self.is_compiled:
-            raise RuntimeError(
-                "Call simulation.compile() first."
-            )
+            raise RuntimeError("Call simulation.compile() first.")
 
         _, macro_file_path = self.write_macro(
             beam_on=beam_on,
             number_of_thread=number_of_thread,
             print_display=max(1, beam_on),
-            random_seed=int(np.random.randint(0, 2147483647))
+            random_seed=int(np.random.randint(0, 2147483647)),
         )
 
         self.write_spectrum_plot(
@@ -420,84 +375,69 @@ class RoboAiXrfSimulation(BaseModel):
 
         debug_file_path.parent.mkdir(parents=True, exist_ok=True)
 
-        process=subprocess.run(
+        process = subprocess.run(
             [
                 "./sim",
                 str(self.config_path / "config.json"),
                 str(macro_file_path),
             ],
-            cwd=(
-                self.ROOTPATH.parent
-                / "geant4_code"
-                / "build"
-            ),
+            cwd=(self.ROOTPATH.parent / "geant4_code" / "build"),
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-
         )
-        
 
         with open(debug_file_path, "w") as f:
             f.write(process.stdout)
         return True
-    def kill_port(self,port: int):
-        subprocess.run([
-            "fuser", "-k", "-TERM", f"{port}/tcp"
-        ])        
+
     def show_vis(
         self,
         bind_host: str = "0.0.0.0",
         public_host: str = "localhost",
         port: int = 5132,
         env=None,
-        base:str=None
+        base: str | None = None,
     ) -> str:
 
         geometry_path = (
-            self.config_path / "vis" /"shard-0"/"vis"/ "xrf_geometry_vis.json"
+            self.config_path / "vis" / "shard-0" / "vis" / "xrf_geometry_vis.json"
         )
 
         if not geometry_path.is_file():
-            raise RuntimeError(
-                "Visualization files are missing."
-            )
+            raise RuntimeError("Visualization files are missing.")
 
-        if  self.port_is_open(port):
-            self.kill_port(port)
-        command= [
-                "npx",
-                "vite",
-                "--host",
-                bind_host,
-                "--port",
-                str(port),
-                "--strictPort"
-            ]
+        if self.port_is_open(port):
+            raise RuntimeError(
+                f"Port {port} is already in use. Please choose another port."
+            )
+        command = [
+            "npx",
+            "vite",
+            "--host",
+            bind_host,
+            "--port",
+            str(port),
+            "--strictPort",
+        ]
 
         if base:
             command.append("--base")
             command.append(base)
 
         process = subprocess.Popen(
-            command,
-            cwd=self.ROOTPATH / "vis",
-            start_new_session=True,
-            env=env
+            command, cwd=self.ROOTPATH / "vis", start_new_session=True, env=env
         )
 
         start_time = time.time()
 
         while not self.port_is_open(port):
-
             if process.poll() is not None:
                 raise RuntimeError("Vite process terminated.")
 
             if time.time() - start_time > 10:
-                raise RuntimeError(
-                    f"Vite failed to start on port {port}"
-                )
+                raise RuntimeError(f"Vite failed to start on port {port}")
 
             time.sleep(0.5)
 
@@ -507,8 +447,14 @@ class RoboAiXrfSimulation(BaseModel):
 
         return "/viewer/"
 
-    def start_run(self,beam_on: int,number_of_thread: int,cluster_nodes: int | str | Sequence[str] = 1,cluster_chunks_per_node: int = 1,time_limit:str|None=None) -> subprocess.Popen:
-
+    def start_run(
+        self,
+        beam_on: int,
+        number_of_thread: int,
+        cluster_nodes: int | str | Sequence[str] = 1,
+        cluster_chunks_per_node: int = 1,
+        time_limit: str | None = None,
+    ) -> subprocess.Popen:
         """
         Run the quantitative Geant4 response simulation.
 
@@ -517,35 +463,26 @@ class RoboAiXrfSimulation(BaseModel):
         subprocess.Popen
         """
         self._run_done.clear()
-        self._total_run=beam_on
+        self._total_run = beam_on
         if not self.is_compiled:
-            raise RuntimeError(
-                "Call simulation.compile() first."
-            )
+            raise RuntimeError("Call simulation.compile() first.")
         workers = int(number_of_thread)
         if not 1 <= workers <= 80:
-            raise ValueError("number_of_thread must be between 1 and 80 on the cluster.")
+            raise ValueError(
+                "number_of_thread must be between 1 and 80 on the cluster."
+            )
         chunks_per_node = int(cluster_chunks_per_node)
         if chunks_per_node < 1:
             raise ValueError("cluster_chunks_per_node must be at least 1.")
-            
-        print_display=max(1,beam_on//1000)
-        
-        _, macro_file_path = self.write_macro(
+
+        print_display = max(1, beam_on // 1000)
+
+        _, _macro_file_path = self.write_macro(
             beam_on=beam_on,
             number_of_thread=number_of_thread,
             print_display=print_display,
         )
-
-        config_file = (
-            self.config_path / "config.json"
-        )
-
-
-        root_file = (
-            self.config_path / "simulation.root"
-        )
-
+        root_file = self.config_path / "simulation.root"
 
         self._beam_on = 0
         # try:
@@ -561,18 +498,18 @@ class RoboAiXrfSimulation(BaseModel):
         #         "Could not locate the TEMPO XRF repository. Set TEMPO_XRF_REPO "
         #         "to the checkout containing cluster_jobs and geant4_code/build/sim."
         #     )
-            
+
         build_dir = self.ROOTPATH.parent / "geant4_code" / "build"
 
         launch_command = [
-                sys.executable,
-                str(self.ROOTPATH.parent / "cluster_jobs" / "ui_cluster_run.py"),
-                str(self.config_path.resolve()),
-                str(int(beam_on)),
-                str(workers),
-                "--chunks-per-node",
-                str(chunks_per_node)
-            ]
+            sys.executable,
+            str(self.ROOTPATH.parent / "cluster_jobs" / "ui_cluster_run.py"),
+            str(self.config_path.resolve()),
+            str(int(beam_on)),
+            str(workers),
+            "--chunks-per-node",
+            str(chunks_per_node),
+        ]
 
         if time_limit is not None:
             launch_command.extend(["--time", str(time_limit)])
@@ -591,39 +528,35 @@ class RoboAiXrfSimulation(BaseModel):
                 raise ValueError("Select at least one node.")
 
             launch_command += ["--nodes", nodes]
-            
+
         if root_file.exists():
             root_file.unlink()
-        bar=tqdm(
+        bar = tqdm(
             total=beam_on,
             desc="RoboAI XRF Simulation",
             unit="Event",
             colour="green",
         )
-        process=subprocess.Popen(
+        process = subprocess.Popen(
             launch_command,
             cwd=build_dir,
             start_new_session=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-
-            text=True
-            
+            text=True,
         )
-            
-        def _watch_background_run()->None:
-            global job_id
-            last_number=0
+
+        def _watch_background_run() -> None:
+            last_number = 0
 
             if process.stdout is not None:
                 for line in process.stdout:
-                    line=line.strip()
+                    line = line.strip()
                     match = re.fullmatch(r"Event\s+(\d+)", line)
 
                     if line.startswith("JOB_ID"):
-                        self._job_id=line.split()[1]
-                        
-                    
+                        self._job_id = line.split()[1]
+
                     if match:
                         event_number = int(match.group(1))
 
@@ -634,28 +567,27 @@ class RoboAiXrfSimulation(BaseModel):
 
                         continue
 
-                    tqdm.write(line.rstrip())                            
-            return_code=process.wait()
-            
-            if return_code==0 and root_file.is_file():
-                self._beam_on=int(beam_on)
+                    tqdm.write(line.rstrip())
+            return_code = process.wait()
+
+            if return_code == 0 and root_file.is_file():
+                self._beam_on = int(beam_on)
             else:
-                self._beam_on=0
+                self._beam_on = 0
             self._run_done.set()
 
-        threading.Thread(target=_watch_background_run,daemon=True).start()
+        threading.Thread(target=_watch_background_run, daemon=True).start()
         # _watch_background_run()
         return process
-    
+
     def run(
-            self,
-            beam_on: int,
-            number_of_thread: int,
-            cluster_nodes: int | str | Sequence[str] = 1,
-            cluster_chunks_per_node: int = 4,
-            time_limit:str|None=None
-            
-        ):
+        self,
+        beam_on: int,
+        number_of_thread: int,
+        cluster_nodes: int | str | Sequence[str] = 1,
+        cluster_chunks_per_node: int = 4,
+        time_limit: str | None = None,
+    ):
         process = None
 
         try:
@@ -664,9 +596,7 @@ class RoboAiXrfSimulation(BaseModel):
                 number_of_thread=number_of_thread,
                 cluster_nodes=cluster_nodes,
                 cluster_chunks_per_node=cluster_chunks_per_node,
-                time_limit=time_limit
-                
-                
+                time_limit=time_limit,
             )
 
             self._run_done.wait()
@@ -680,9 +610,7 @@ class RoboAiXrfSimulation(BaseModel):
             root_file = self.config_path.resolve() / "simulation.root"
 
             if not root_file.is_file():
-                raise RuntimeError(
-                    f"Simulation output was not created: {root_file}"
-                )
+                raise RuntimeError(f"Simulation output was not created: {root_file}")
 
             if self._beam_on < 2:
                 raise RuntimeError(
@@ -691,60 +619,48 @@ class RoboAiXrfSimulation(BaseModel):
 
         except KeyboardInterrupt:
             self.stop_run(process=process)
-    def stop_run(self,process:subprocess.Popen|None)->None:
-        
+
+    def stop_run(self, process: subprocess.Popen | None) -> None:
         """
-        Stop a background Geant4 simulation.
+        Stop an active simulation launcher.
 
-        SIGTERM is sent to the entire process group first. If the
-        process does not exit within five seconds, SIGKILL is used.
-
-        Any partial simulation.root is deleted because it is not a
-        valid quantitative response.
+        Attempt graceful termination before forcing termination.
         """
-        
-        self._beam_on=0
-        if process is not None and process.poll() is None:
-            try:
-                os.killpg(
-                    os.getpgid(process.pid),
-                    signal.SIGTERM
-                )
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(
-                        os.getpgid(process.pid),
-                        signal.SIGKILL
-                    )
-                    process.wait()
-            except ProcessLookupError:
-                pass 
-            
-            except Exception:
-                try:
-                    process.terminate()
-                    process.wait(timeout=5)
-                except Exception:
-                    try:
-                        process.kill()
-                        process.wait()
+        if process is None or process.poll() is not None:
+            return
 
-                    except Exception:
-                        pass 
-        root_file=self.config_path/"simulation.root"
-        if root_file.exists():
-            try:
-                root_file.unlink()
-            except OSError:
-                pass 
+        self._beam_on = 0
 
-        
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
 
-    def detector_noise(self,*,fwhm: float,fwhm_energy_kev: float,detector_zero_offset: float,detector_gain_kev: float,
-                        live_time: float, pile_up_window_us: float,current: float | None = None,fano_factor: float = 0.115,
-                        pair_creation_energy_ev: float = 3.6,mca_channels: int = 2048,chunk_size: int = 3_000_000,number_of_buckets: int = 65,simulation_time_s:int=3600,
-                        seed:int|None=None):
+        try:
+            process.wait(timeout=5)
+
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+
+            process.wait(timeout=5)
+
+    def detector_noise(
+        self,
+        *,
+        fwhm: float,
+        fwhm_energy_kev: float,
+        detector_zero_offset: float,
+        detector_gain_kev: float,
+        live_time: float,
+        pile_up_window_us: float,
+        current: float | None = None,
+        fano_factor: float = 0.115,
+        pair_creation_energy_ev: float = 3.6,
+        mca_channels: int = 2048,
+        chunk_size: int = 3_000_000,
+        number_of_buckets: int = 65,
+        simulation_time_s: int = 3600,
+        seed: int | None = None,
+    ):
         """
         Create the physical detector spectrum for a requested acquisition.
 
@@ -767,9 +683,7 @@ class RoboAiXrfSimulation(BaseModel):
         default None keeps the historical non-reproducible behaviour.
         """
         if not self.is_compiled:
-            raise RuntimeError(
-                "Call simulation.compile() first."
-            )
+            raise RuntimeError("Call simulation.compile() first.")
 
         if self._beam_on < 2:
             raise RuntimeError(
@@ -777,58 +691,46 @@ class RoboAiXrfSimulation(BaseModel):
                 "Call simulation.run() with beam_on >= 2 first."
             )
 
-        if not np.isfinite(simulation_time_s) or simulation_time_s <= 0:            raise RuntimeError(
+        if not np.isfinite(simulation_time_s) or simulation_time_s <= 0:
+            raise RuntimeError(
                 "simulation time s cannot be negative or inf value must be finite positive value"
             )
         root_file = self.config_path / "simulation.root"
-        
 
         if not root_file.is_file():
-            raise FileNotFoundError(
-                f"simulation.root not found: {root_file}"
-            )
+            raise FileNotFoundError(f"simulation.root not found: {root_file}")
 
-        if  not np.isfinite(live_time) or live_time <= 0:
+        if not np.isfinite(live_time) or live_time <= 0:
             raise ValueError(
-                            "live_time must be greater than 0 seconds. or must be finite positive number"
-                        )
+                "live_time must be greater than 0 seconds. or must be finite positive number"
+            )
 
         if detector_gain_kev <= 0:
-            raise ValueError(
-                "detector_gain_kev must be greater than 0."
-            )
+            raise ValueError("detector_gain_kev must be greater than 0.")
 
         if mca_channels <= 0:
-            raise ValueError(
-                "mca_channels must be greater than 0."
-            )
+            raise ValueError("mca_channels must be greater than 0.")
 
         if seed is not None and (
             isinstance(seed, bool)
             or not isinstance(seed, (int, np.integer))
             or seed < 0
         ):
-            raise ValueError(
-                "seed must be a nonnegative integer or None."
-            )
+            raise ValueError("seed must be a nonnegative integer or None.")
 
-        is_spekpy_tube, other= (
-            self._get_tube_inputs()
-        )
+        is_spekpy_tube, other = self._get_tube_inputs()
         if is_spekpy_tube:
-            tube,filters, source_to_collimator_mm=other
+            tube, filters, source_to_collimator_mm = other
             if current is None:
                 current = float(tube.current_ma)
 
             if current <= 0:
-                raise ValueError(
-                    "current must be greater than 0 mA."
-                )
+                raise ValueError("current must be greater than 0 mA.")
 
             # mA * s = mAs
-            simulation_time_s=min(live_time,simulation_time_s)
-            
-            mas = current *simulation_time_s
+            simulation_time_s = min(live_time, simulation_time_s)
+
+            mas = current * simulation_time_s
 
             _, _, fluence_photons_cm2 = get_flu(
                 mas=mas,
@@ -843,29 +745,20 @@ class RoboAiXrfSimulation(BaseModel):
 
             # Tube-collimator radius is configured in mm.
             # SpekPy fluence is photons/cm², so convert radius to cm.
-            radius_cm = (
-                tube.tube_collimator_radius_mm / 10.0
-            )
+            radius_cm = tube.tube_collimator_radius_mm / 10.0
 
-            area_cm2 = (
-                np.pi * radius_cm**2
-            )
+            area_cm2 = np.pi * radius_cm**2
 
             # photons/cm² * cm² = photons
-            number_of_photon = (
-                float(fluence_photons_cm2)
-                * area_cm2
-            )
-            self._last_mas = current*live_time
-
-
+            number_of_photon = float(fluence_photons_cm2) * area_cm2
+            self._last_mas = current * live_time
 
         else:
-            tube,spectrum_file_path=other
-            number_of_photon=np.trapezoid(
-                self._fluence_list,
-                self._energy_bin*1000
-            )*simulation_time_s
+            tube, _spectrum_file_path = other
+            number_of_photon = (
+                np.trapezoid(self._fluence_list, self._energy_bin * 1000)
+                * simulation_time_s
+            )
 
         self._last_incident_photons = number_of_photon * live_time / simulation_time_s
 
@@ -879,38 +772,27 @@ class RoboAiXrfSimulation(BaseModel):
             spectrum_se,
         ) = apply_detectornoise(
             root_path=root_file,
-
             beam_on=self._beam_on,
-
             number_of_photon=number_of_photon,
-
             live_time=simulation_time_s,
-
             fwhm=fwhm,
             fwhm_energy=fwhm_energy_kev,
-
             detector_zero_offset=detector_zero_offset,
-
             detector_gain=detector_gain_kev,
-
             pile_up_window=pile_up_window_us,
-
             fano_factor=fano_factor,
-            pair_creation_energy_ev=(
-                pair_creation_energy_ev
-            ),
-
+            pair_creation_energy_ev=(pair_creation_energy_ev),
             mca_channels=mca_channels,
             chunk_size=chunk_size,
             number_of_buckets=number_of_buckets,
             seed=seed,
         )
-        
-        scaling_factor=live_time/simulation_time_s
-        final_count=final_count.astype(np.float64)
-        scaled_count=scaled_count.astype(np.float64)
-        final_count*=scaling_factor
-        scaled_count*=scaling_factor
+
+        scaling_factor = live_time / simulation_time_s
+        final_count = final_count.astype(np.float64)
+        scaled_count = scaled_count.astype(np.float64)
+        final_count *= scaling_factor
+        scaled_count *= scaling_factor
 
         fig = make_subplots(
             rows=1,
@@ -970,27 +852,25 @@ class RoboAiXrfSimulation(BaseModel):
         fig.update_layout(
             title=(
                 "XRF Simulated Spectrum "
-                + (f"({current:g} mA, {live_time:g} s)" if is_spekpy_tube
-                 else f"(custom source, {live_time:g} s)")
+                + (
+                    f"({current:g} mA, {live_time:g} s)"
+                    if is_spekpy_tube
+                    else f"(custom source, {live_time:g} s)"
+                )
             ),
             template="plotly_white",
             height=600,
             width=1500,
         )
 
-        plot_path = (
-            self.config_path
-            / "simulation_spectrum.html"
-        )
+        plot_path = self.config_path / "simulation_spectrum.html"
 
         fig.write_html(
             plot_path,
             include_plotlyjs=True,
         )
 
-        print(
-            f"Spectrum saved to: {plot_path}"
-        )
+        print(f"Spectrum saved to: {plot_path}")
 
         return (
             final_count,
@@ -1002,5 +882,6 @@ class RoboAiXrfSimulation(BaseModel):
             spectrum_se,
         )
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     pass

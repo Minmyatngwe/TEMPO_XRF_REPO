@@ -1,4 +1,4 @@
-from pydantic import BaseModel, model_validator, ValidationInfo
+from pydantic import BaseModel, ValidationInfo, model_validator
 
 
 class Position(BaseModel):
@@ -83,17 +83,12 @@ class Placement(BaseModel):
         the tube-window orientation.
     """
 
-
     position: Position
     orientation: Orientation | None = None
 
     @model_validator(mode="before")
     @classmethod
-    def only_allowed_factory(
-        cls,
-        data,
-        info: ValidationInfo
-    ):
+    def only_allowed_factory(cls, data, info: ValidationInfo):
         if not info.context or not info.context.get("factory"):
             raise ValueError(
                 "Create Placement using "
@@ -113,16 +108,14 @@ class Placement(BaseModel):
         azimuth_deg: float,
     ):
         return cls.model_validate(
-            {   
+            {
                 "position": Position(
                     reference="sample",
                     distance_mm=distance_mm,
                     elevation_deg=elevation_deg,
                     azimuth_deg=azimuth_deg,
                 ),
-                "orientation": Orientation(
-                    mode="face_sample"
-                ),
+                "orientation": Orientation(mode="face_sample"),
             },
             context={"factory": True},
         )
@@ -154,35 +147,24 @@ class Placement(BaseModel):
             },
             context={"factory": True},
         )
-        
+
     @classmethod
-    def in_front_detector(cls,distance_mm:float):
-        
+    def in_front_detector(cls, distance_mm: float):
+
         return cls.model_validate(
             {
-                "position":Position(
-                    reference="detector",
-                    distance_mm=distance_mm
-                ),
-                "orientation":Orientation(
-                    mode="inherient"
-                )
+                "position": Position(reference="detector", distance_mm=distance_mm),
+                "orientation": Orientation(mode="inherient"),
             },
-            context={"factory":True}
+            context={"factory": True},
         )
-    
+
     @classmethod
-    def in_front_of_tube_window(cls,distance_mm:float):
+    def in_front_of_tube_window(cls, distance_mm: float):
         return cls.model_validate(
             {
-                "position":Position(
-                    reference="tube_window",
-                    distance_mm=distance_mm
-                    
-                ),
-                "orientation":Orientation(
-                    mode="inherient"
-                )
+                "position": Position(reference="tube_window", distance_mm=distance_mm),
+                "orientation": Orientation(mode="inherient"),
             },
-            context={"factory":True}
+            context={"factory": True},
         )
