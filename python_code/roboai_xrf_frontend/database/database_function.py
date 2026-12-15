@@ -215,7 +215,8 @@ def get_or_create_daily_quota(cursor, user, date):
     return fetch_one_dict(cursor)
 
 
-def get_quota(db, cursor, user_uuid: str):
+
+def get_quota(cursor, user_uuid: str):
 
     cursor.execute(
         """
@@ -266,16 +267,13 @@ def simulation_submitted(
     cpus,
     n_nodes,
     node_names,
-    random_seed,
     file_path,
     shards_count,
     partition,
     job_type,
     parent_simulation_id
 ):
-
-    cursor.execute(
-        """
+    cursor.execute("""
         INSERT INTO simulations (
             user_id,
             slurm_job_id,
@@ -288,14 +286,13 @@ def simulation_submitted(
             cpus,
             n_nodes,
             node_names,
-            random_seed,
             file_path,
             shards_count,
             partition,
             job_type,
             parent_simulation_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         user_id,
         slurm_job_id,
@@ -315,41 +312,76 @@ def simulation_submitted(
         parent_simulation_id
     ))
 
-    simulation_id = cursor.lastrowid
+    return cursor.lastrowid
 
-    db.commit()
 
-    return simulation_id
 
-def get_latest_simulation_by_user(cursor, user_id):
+def is_job_running(cursor, job_id):
     cursor.execute("""
         SELECT *
         FROM simulations
         WHERE slurm_job_id = ?
             AND (
-                UPPER(status) IN ('PENDING', 'RUNNING')
+                UPPER(status) IN ('PENDING', 'RUNNING', 'MERGING')
                 OR UPPER(simulation_status) IN ('PENDING', 'RUNNING')
                 OR UPPER(merge_status) IN ('PENDING', 'RUNNING')
             )
-        """,
-        (job_id,)
-    )
+    """, (job_id,))
 
     return fetch_one_dict(cursor)
 
+def is_simulation_running(
+    cursor,
+    user_uuid,
+    job_type="SIMULATION"
+):
+    cursor.execute("""
+        SELECT s.*
+        FROM simulations AS s
+        INNER JOIN users AS u
+            ON s.user_id = u.id
+        WHERE u.uuid = ?
+            AND s.job_type = ?
+            AND (
+                UPPER(s.status) IN ('PENDING', 'RUNNING', 'MERGING')
+                OR UPPER(s.simulation_status) IN ('PENDING', 'RUNNING')
+                OR UPPER(s.merge_status) IN ('PENDING', 'RUNNING')
+            )
+        ORDER BY s.id DESC
+        LIMIT 1
+    """, (user_uuid, job_type))
 
-def check_simulation_ownership(cursor, job_id, user_uuid):
+    return fetch_one_dict(cursor)
+def check_simulation_ownership(
+    cursor,
+    user_uuid,
+    job_id=None,
+    simulation_id=None
+):
+    if (job_id is None) == (simulation_id is None):
+        raise ValueError(
+            "Provide either job_id or simulation_id, but not both"
+        )
 
-    cursor.execute(
-        """
+    query = """
         SELECT s.*
         FROM simulations AS s
         INNER JOIN users AS u
             ON u.id = s.user_id
-        WHERE s.slurm_job_id = ? AND u.uuid = ?
-        """,
-        (job_id, user_uuid)
-    )
+        WHERE u.uuid = ?
+    """
+
+    params = [user_uuid]
+
+    if job_id is not None:
+        query += " AND s.slurm_job_id = ?"
+        params.append(job_id)
+
+    elif simulation_id is not None:
+        query += " AND s.id = ?"
+        params.append(simulation_id)
+
+    cursor.execute(query, params)
 
     return fetch_one_dict(cursor)
 
@@ -427,6 +459,27 @@ def update_simulation_status(
     return fetch_one_dict(cursor)
 
 
+def get_noise_files_by_parent_id(
+    cursor,
+    parent_simulation_id
+):
+    cursor.execute(
+        """
+        SELECT file_path
+        FROM simulations
+        WHERE parent_simulation_id = ?
+            AND job_type = 'NOISE'
+            AND status = 'COMPLETED'
+        ORDER BY id DESC
+        """,
+        (parent_simulation_id,)
+    )
+
+    return [
+        Path(row[0])
+        for row in cursor.fetchall()
+    ]
+
 def update_status_reason(cursor, slurm_job_id, status, reason):
     """Legacy status callback. Preserve NULL merge status for jobs without merging."""
     cursor.execute(
@@ -455,12 +508,22 @@ def set_simulation_reason(cursor, slurm_job_id, reason):
 def get_completed_user_simulation(
     db,
     cursor,
-    job_type,
     user_id,
-    parent_simulation_id=None
+    job_type="SIMULATION",
+    parent_simulation_id=None,
+    include_file_path=False
 ):
     query = """
-        SELECT file_path, id
+        SELECT
+            id,
+            slurm_job_id,
+            file_path,
+            job_type,
+            status,
+            parent_simulation_id,
+            beam_on,
+            submitted_at,
+            total_elapsed_time
         FROM simulations
         WHERE user_id = ?
             AND status = 'COMPLETED'
@@ -477,15 +540,28 @@ def get_completed_user_simulation(
 
     cursor.execute(query, params)
 
-    return [
-        {
-            "file_name": Path(row[0]).name,
-            "simulation_id": row[1]
+    simulations = []
+
+    for row in cursor.fetchall():
+
+        simulation = {
+            "simulation_id": row[0],
+            "slurm_job_id": row[1],
+            "file_name": Path(row[2]).name,
+            "job_type": row[3],
+            "status": row[4],
+            "parent_simulation_id": row[5],
+            "beam_on": row[6],
+            "submitted_at": row[7],
+            "total_elapsed_time": row[8]
         }
-        for row in cursor.fetchall()
-    ]
 
+        if include_file_path:
+            simulation["file_path"] = row[2]
 
+        simulations.append(simulation)
+
+    return simulations    
 def insert_noise_parameters(
     db,
     cursor,

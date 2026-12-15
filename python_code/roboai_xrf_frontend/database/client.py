@@ -214,8 +214,41 @@ def request_stop_simulation(user_uuid, job_id, merge_id=None):
         params={"merge_id": merge_id},
         error_detail="Failed to stop the simulation",
     )
+def request_completed_spectra(user_uuid, file_paths):
 
+    return _request_mnode_json(
+        "GET",
+        "/get_completed_spectra",
+        user_uuid,
+        params={
+            "user_uuid": user_uuid,
+            "file_paths": [
+                str(path) for path in file_paths
+            ]
+        },
+        timeout=60,
+        error_detail="Failed to get completed spectra",
+        forwarded_statuses=(403, 404)
+    )
+    
 
+def request_completed_configs(user_uuid, file_paths):
+
+    return _request_mnode_json(
+        "GET",
+        "/get_completed_configs",
+        user_uuid,
+        params={
+            "user_uuid": user_uuid,
+            "file_paths": [
+                str(path) for path in file_paths
+            ]
+        },
+        timeout=60,
+        error_detail="Failed to get completed configurations",
+        forwarded_statuses=(403, 404)
+    )
+    
 def request_detector_noise(data: NoiseRequest):
     return _request_mnode_json(
         "POST",

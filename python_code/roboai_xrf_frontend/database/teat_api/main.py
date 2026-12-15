@@ -257,985 +257,662 @@ def write_json(config:XRFConfigure,path:str|Path):
     
         
 # Keep your existing roboaixrf imports and build_geometry() above this block.
-import requests
-import uuid
+"""Live integration tests for the XRF frontend FastAPI.
+
+Run against a development backend, never a production service.
+Use --config config.json or keep your existing roboaixrf imports and
+build_geometry() above this file's contents in your existing main.py.
+Optional: set MNODE_API_KEY, FRONT_FASTAPI_API_KEY, JWT_API_KEY for internal
+read and SDK-token checks. --callbacks-only requires a disposable database
+and stopped Slurm monitor; it writes synthetic job records, without Slurm.
+"""
+
+import argparse
+import copy
+import json
+import math
+import os
 import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
-BASE_URL = "http://127.0.0.1:8080"
-FRONTEND_URL = "http://localhost:3000"
+import requests
 
+BASE_URL = os.getenv("XRF_TEST_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+FRONTEND_URL = os.getenv("XRF_TEST_ORIGIN", "http://localhost:3000")
 POLL_INTERVAL = 3
 MONITOR_TIMEOUT = 1800
+BEAM_ON = 10_000_000
+RUN_ID = uuid.uuid4().hex[:8]
+PASSED = []
+SKIPPED = []
+SUBMITTED = []
+SESSIONS = []
 
 
-# ==========================================
-# BUILD CONFIGURATION
-# ==========================================
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
 
-def build_config(config: XRFConfigure) -> dict:
 
+def passed(message):
+    PASSED.append(message)
+    print(f"PASS: {message}", flush=True)
+
+
+def skipped(message):
+    SKIPPED.append(message)
+    print(f"SKIP: {message}", flush=True)
+
+
+def section(message):
+    print(f"\n{'=' * 60}\n{message}\n{'=' * 60}", flush=True)
+
+
+def expect(response, expected=200):
+    allowed = (expected,) if isinstance(expected, int) else expected
+    require(response.status_code in allowed,
+            f"{response.request.method} {response.request.path_url.split('?')[0]}: "
+            f"expected {allowed}, got {response.status_code}. "
+            f"Response: {response.text[:600] if '/api_token' not in response.request.path_url else '[redacted]'}")
+    return response
+
+
+def call(session, method, path, expected=200, timeout=30, **kwargs):
+    response = session.request(method, BASE_URL + path, timeout=timeout, **kwargs)
+    return expect(response, expected)
+
+
+def new_session():
+    session = requests.Session()
+    session.headers.update({"Origin": FRONTEND_URL, "Accept": "application/json"})
+    SESSIONS.append(session)
+    return session
+
+
+def guest():
+    session = new_session()
+    user = call(session, "POST", "/auth/session").json()["user"]
+    require("roboai_xrf_session" in session.cookies, "Missing session cookie")
+    again = call(session, "POST", "/auth/session").json()["user"]
+    require((again["id"], again["uuid"]) == (user["id"], user["uuid"]), "Session reuse failed")
+    passed(f"Guest authentication and cookie reuse: user {user['id']}")
+    return session, user
+
+
+def build_config(config):
     return {
         "world": {
             "world_material": config.world_material.to_dict(),
             "world_size_x_mm": config.world_size_x_mm,
             "world_size_y_mm": config.world_size_y_mm,
-            "world_size_z_mm": config.world_size_z_mm
+            "world_size_z_mm": config.world_size_z_mm,
         },
-
         "xray_tube": config.xray_tube.to_dict(),
         "sample": config.sample.to_dict(),
         "detector": config.detector.to_dict(),
-        "physics": config.physics.model_dump()
+        "physics": config.physics.model_dump(),
     }
 
 
-# ==========================================
-# CREATE GUEST SESSION
-# ==========================================
-
-def create_guest():
-
-    session = requests.Session()
-
-    session.headers.update({
-        "Origin": FRONTEND_URL,
-        "Content-Type": "application/json"
-    })
-
-    response = session.post(
-        f"{BASE_URL}/auth/session",
-        timeout=10
-    )
-
-    response.raise_for_status()
-
-    user = response.json()["user"]
-
-    print("\n--- GUEST CREATED ---")
-    print("User ID:", user["id"])
-    print("UUID:", user["uuid"])
-
-    # Verify cookie reuse
-
-    response = session.post(
-        f"{BASE_URL}/auth/session",
-        timeout=10
-    )
-
-    response.raise_for_status()
-
-    assert response.json()["user"]["uuid"] == user["uuid"]
-
-    print("PASS: Session reuse")
-
-    return session, user
-
-
-# ==========================================
-# SUBMIT NORMAL SIMULATION
-# ==========================================
-
-def submit_simulation(
-    session,
-    user,
-    config,
-    name,
-    beam_on=10000000
-):
-
-    simulation_data = {
-        "simulation_name": name,
-        "config": config,
-        "beam_on": beam_on,
-        "cluster_node": 2,
-        "number_of_threads": 10,
-        "cluster_chunks_per_node": 5,
-        "random_seed": 42
-    }
-
-    response = session.post(
-        f"{BASE_URL}/run_simulation",
-        json=simulation_data,
-        timeout=120
-    )
-
-    print(f"\n--- USER {user['id']} SIMULATION ---")
-    print("Name:", name)
-    print("Status:", response.status_code)
-    print("Response:", response.text)
-
-    return response
-
-
-# ==========================================
-# SUBMIT VISUALIZATION
-# ==========================================
-
-def submit_visualization(session, user, config, name):
-
-    visualization_data = {
-        "simulation_name": name,
-        "config": config,
-        "random_seed": 42
-    }
-
-    response = session.post(
-        f"{BASE_URL}/run_visualization",
-        json=visualization_data,
-        timeout=120
-    )
-
-    print(f"\n--- USER {user['id']} VISUALIZATION ---")
-    print("Name:", name)
-    print("Status:", response.status_code)
-    print("Response:", response.text)
-
-    return response
-
-
-# ==========================================
-# GET ACTIVE JOB PROGRESS
-# ==========================================
-
-def get_progress(session, user, expected_job_id, job_type, observed_jobs=None):
-
-    response = session.get(
-        f"{BASE_URL}/get_current_simulation",
-        params={
-            "job_type": job_type
-        },
-        timeout=20
-    )
-
-    response.raise_for_status()
-
-    result = response.json()
-
-    if not result["active"]:
-
-        print(
-            f"User {user['id']} | "
-            f"{job_type} | No active job"
-        )
-
-        return False
-
-    simulation = result["simulation"]
-
-    # Verify correct user and job
-
-    assert simulation["job_type"] == job_type
-
-    assert simulation["user_id"] == user["id"]
-
-    assert int(simulation["slurm_job_id"]) == int(
-        expected_job_id
-    )
-
-    if observed_jobs is not None:
-        observed_jobs[int(expected_job_id)] = simulation.copy()
-
-    print(
-        f"User {user['id']}",
-        "| Type:", job_type,
-        "| Job:", simulation["slurm_job_id"],
-        "| Status:", simulation["simulation_status"],
-        "| Merge:", simulation["merge_status"],
-        "| Progress:",
-        f"{simulation['completed_percentage'] * 100:.2f}%"
-    )
-
-    return True
-
-
-# ==========================================
-# GET VISUALIZATION DATA
-# ==========================================
-
-def get_visualization(session, user, job_id):
-
-    print(f"\n--- USER {user['id']} VISUALIZATION DATA ---")
-    print("Job ID:", job_id)
-
-    response = session.get(
-        f"{BASE_URL}/get_visualization/{job_id}",
-        timeout=60
-    )
-
-    print("HTTP Status:", response.status_code)
-
-    if not response.ok:
-        print("Error:", response.text)
-        response.raise_for_status()
-
-    data = response.json()
-
-    assert "geometry" in data
-    assert "tracks" in data
-
-    geometry = data["geometry"]
-    tracks = data["tracks"]
-
-    assert isinstance(geometry["volumes"], list)
-    assert isinstance(geometry["world"], dict)
-    assert isinstance(tracks["tracks"], list)
-
-    assert len(geometry["volumes"]) > 0
-
-    print("Received keys:", list(data.keys()))
-
-    print(
-        "Number of geometry volumes:",
-        len(geometry["volumes"])
-    )
-
-    print(
-        "Number of photon tracks:",
-        len(tracks["tracks"])
-    )
-
-    print(
-        "Response size:",
-        f"{len(response.content) / 1024:.2f} KB"
-    )
-
-    print("\nGeometry volumes:")
-
-    for volume in geometry["volumes"]:
-        print(" -", volume["name"])
-
-    if "debug" in data:
-        print("Debug log length:", len(data["debug"]))
-
-    print("\nPASS: Visualization data retrieved")
-
-    return data
-
-
-# ==========================================
-# TEST UNAUTHORIZED VISUALIZATION ACCESS
-# ==========================================
-
-def test_unauthorized_access(session, user, job_id):
-
-    print(f"\n--- VIS OWNERSHIP TEST: USER {user['id']} ---")
-    print("Attempting to access job:", job_id)
-
-    response = session.get(
-        f"{BASE_URL}/get_visualization/{job_id}",
-        timeout=30
-    )
-
-    print("Status:", response.status_code)
-    print("Response:", response.text[:500])
-
-    assert response.status_code in (403, 404), (
-        "SECURITY FAILURE: Unexpected ownership response: "
-        f"{response.status_code}"
-    )
-
-    print("PASS: Unauthorized visualization access blocked")
-
-
-# ==========================================
-# STOP SIMULATION
-# ==========================================
-
-def stop_simulation(session, user, job_id):
-
-    print(f"\n--- USER {user['id']} STOP SIMULATION ---")
-    print("Job ID:", job_id)
-
-    response = session.post(
-        f"{BASE_URL}/stop_simulation/{job_id}",
-        timeout=30
-    )
-
-    print("Status:", response.status_code)
-    print("Response:", response.text)
-
-    return response
-
-
-# ==========================================
-# TEST UNAUTHORIZED SIMULATION CANCELLATION
-# ==========================================
-
-def test_unauthorized_stop(session, user, job_id):
-
-    print("\n--- UNAUTHORIZED CANCELLATION TEST ---")
-    print("User:", user["id"])
-    print("Attempting to stop job:", job_id)
-
-    response = stop_simulation(
-        session,
-        user,
-        job_id
-    )
-
-    assert response.status_code == 403, (
-        "SECURITY FAILURE: Unauthorized cancellation "
-        f"returned {response.status_code}"
-    )
-
-    print("PASS: Unauthorized cancellation blocked")
-
-
-# ==========================================
-# WAIT UNTIL JOB IS NO LONGER ACTIVE
-# ==========================================
-
-def wait_until_inactive(
-    session,
-    user,
-    job_id,
-    job_type="SIMULATION",
-    timeout=120
-):
-
-    deadline = time.monotonic() + timeout
-
-    while time.monotonic() < deadline:
-
-        active = get_progress(
-            session,
-            user,
-            job_id,
-            job_type=job_type
-        )
-
-        if not active:
-
-            print(
-                f"PASS: Job {job_id} "
-                "is no longer active"
-            )
-
-            return
-
-        time.sleep(POLL_INTERVAL)
-
-    raise TimeoutError(
-        f"Job {job_id} is still active after {timeout} seconds"
-    )
-
-
-# ==========================================
-# DETECTOR NOISE
-# ==========================================
-
-def get_parent_id(submission, observed_jobs, job_id):
-    # Prefer the database ID from the submission response if available.
-    parent_id = submission.get("simulation_id")
-    if parent_id is None:
-        parent_id = observed_jobs.get(int(job_id), {}).get("id")
-
-    if parent_id is None:
-        raise RuntimeError(
-            f"Database ID missing for Slurm job {job_id}. "
-            "Return simulation_id from /run_simulation, or capture "
-            "the database id from active-job monitoring."
-        )
-
-    return int(parent_id)
-
-
-def submit_noise(session, user, parent_simulation_id, name):
-    noise_data = {
-        "parent_simulation_id": parent_simulation_id,
-        "file_name": name,
-        "current_ma": 0.1,
-        "live_time_s": 10.0,
-        "fwhm_ev": 140.0,
-        "fwhm_energy_kev": 5.9,
-        "pile_up_window_us": 0.1,
-        "detector_gain_kev": 0.025,
-        "detector_zero_offset": 0.0,
-        "fano_factor": 0.115,
-        "pair_creation_energy_ev": 3.6,
-        "mca_channels": 2048,
-        "chunk_size": 50000,
-        "number_of_buckets": 64
-    }
-
-    response = session.post(
-        f"{BASE_URL}/apply_detector_noise",
-        json=noise_data,
-        timeout=120
-    )
-
-    print(f"\n--- USER {user['id']} DETECTOR NOISE ---")
-    print("Parent database ID:", parent_simulation_id)
-    print("Name:", name)
-    print("Status:", response.status_code)
-    print("Response:", response.text)
-    return response
-
-
-def monitor_noise_jobs(jobs):
+def load_config(path):
+    if path:
+        with Path(path).open(encoding="utf-8") as file:
+            config = json.load(file)
+    elif callable(globals().get("build_geometry")):
+        config = build_config(build_geometry())
+    else:
+        raise SystemExit("Use --config /path/to/config.json or keep your existing build_geometry() above this script.")
+    require(isinstance(config, dict), "Configuration must be a JSON object")
+    require({"world", "xray_tube", "sample", "detector", "physics"} <= config.keys(), "Incomplete configuration")
+    return config
+
+
+def sim_payload(config, name, beam_on=BEAM_ON):
+    return {"simulation_name": name, "config": config, "beam_on": beam_on,
+            "cluster_node": 2, "number_of_threads": 10,
+            "cluster_chunks_per_node": 5, "random_seed": 42}
+
+
+def vis_payload(config, name):
+    return {"simulation_name": name, "config": config, "random_seed": 42}
+
+
+def noise_payload(parent, name, current=0.1):
+    return {"parent_simulation_id": parent, "file_name": name, "current_ma": current,
+            "live_time_s": 10.0, "fwhm_ev": 140.0, "fwhm_energy_kev": 5.9,
+            "pile_up_window_us": 0.1, "detector_gain_kev": 0.025,
+            "detector_zero_offset": 0.0, "fano_factor": 0.115,
+            "pair_creation_energy_ev": 3.6, "mca_channels": 2048,
+            "chunk_size": 50000, "number_of_buckets": 64}
+
+
+def submit(session, user, kind, payload, expected=200):
+    path = {"SIMULATION": "/run_simulation", "VIS": "/run_visualization",
+            "NOISE": "/apply_detector_noise"}[kind]
+    response = session.post(BASE_URL + path, json=payload, timeout=120)
+    # Track accepted jobs even when a rejection test unexpectedly succeeds.
+    if response.ok:
+        data = response.json()
+        if isinstance(data, dict) and data.get("job_id") is not None:
+            job = {"session": session, "user": user, "kind": kind,
+                   "job_id": int(data["job_id"]), "merge_id": data.get("merge_id"),
+                   "submission": data, "payload": payload}
+            SUBMITTED.append(job)
+    expect(response, expected)
+    if expected != 200:
+        passed(f"{kind} submission rejected ({expected}) for user {user['id']}")
+        return None
+    require(data["status"] == "submitted", "Wrong submission status")
+    require(job["job_id"] > 0, "Invalid Slurm job ID")
+    if kind == "SIMULATION":
+        require(int(job["merge_id"]) > 0, "Missing merge job")
+    elif kind == "VIS":
+        require(job["merge_id"] is None, "VIS must not have a merge job")
+    else:
+        require(int(data["simulation_id"]) > 0 and data["file_name"] == payload["file_name"], "Invalid noise submission")
+    passed(f"{kind} submitted: user {user['id']}, job {job['job_id']}")
+    return job
+
+
+def progress(session, user, kind):
+    data = call(session, "GET", "/get_current_simulation", params={"job_type": kind}).json()
+    require(isinstance(data["active"], bool), "active must be boolean")
+    if not data["active"]:
+        require(data["simulation"] is None, "Inactive response must contain simulation=null")
+        return None
+    item = data["simulation"]
+    require(item["user_id"] == user["id"], "Foreign active simulation exposed")
+    require(item["job_type"] == kind, "Wrong active job type")
+    p = item["completed_percentage"]
+    require(isinstance(p, (float, int)) and not isinstance(p, bool) and math.isfinite(p) and 0 <= p <= 1,
+            f"Invalid completed_percentage: {p}")
+    return item
+
+
+def job_progress(job):
+    item = progress(job["session"], job["user"], job["kind"])
+    if item is not None:
+        require(int(item["slurm_job_id"]) == job["job_id"], "Wrong active Slurm job")
+        job["observed"] = item
+        print(f"  {job['kind']} {job['job_id']}: {item['status']} / "
+              f"{item['merge_status']} | {item['completed_percentage']:.1%}", flush=True)
+    return item
+
+
+def monitor(jobs, timeout=MONITOR_TIMEOUT):
     pending = list(jobs)
-    deadline = time.monotonic() + MONITOR_TIMEOUT
-
+    deadline = time.monotonic() + timeout
     while pending and time.monotonic() < deadline:
-        print("\n--- MONITORING NOISE JOBS ---")
-        still_active = []
-
-        for session, user, job_id in pending:
-            if get_progress(session, user, job_id, job_type="NOISE"):
-                still_active.append((session, user, job_id))
+        remaining = []
+        for job in pending:
+            if job_progress(job) is None:
+                passed(f"Job {job['job_id']} left active monitoring (terminal outcome checked separately)")
             else:
-                print(f"PASS: Noise job {job_id} is no longer active")
-
-        pending = still_active
+                remaining.append(job)
+        pending = remaining
         if pending:
             time.sleep(POLL_INTERVAL)
-
-    if pending:
-        raise TimeoutError("Noise monitoring timeout reached")
+    require(not pending, f"Monitoring timed out for {[j['job_id'] for j in pending]}")
 
 
-# ==========================================
-# MAIN TEST
-# ==========================================
+def quota(session, user):
+    day = datetime.now(ZoneInfo("Europe/Helsinki")).date()
+    data = call(session, "GET", "/get_quota").json()
+    require(data["user_id"] == user["id"] and data["role"] == user["role"], "Quota owner/role mismatch")
+    for key in ("limit_seconds", "used_seconds", "remaining_seconds"):
+        require(type(data[key]) is int and data[key] >= 0, f"Invalid {key}")
+    require(data["limit_seconds"] > 0, "Quota limit must be positive")
+    require(data["remaining_seconds"] == max(0, data["limit_seconds"] - data["used_seconds"]), "Quota arithmetic mismatch")
+    print(f"  User {user['id']}: {data['used_seconds']} / {data['limit_seconds']} s")
+    return day, data
+
+
+def completed(session, expected_jobs, foreign_jobs=()):
+    items = call(session, "GET", "/get_completed_simulations", timeout=90).json()["completed_files"]
+    require(isinstance(items, list), "completed_files must be a list")
+    ids = [int(item["slurm_job_id"]) for item in items]
+    require(len(ids) == len(set(ids)), "Duplicate completed simulation")
+    require(set(ids) == {job["job_id"] for job in expected_jobs}, f"Wrong completed jobs: {ids}")
+    require(not set(ids).intersection(job["job_id"] for job in foreign_jobs), "Foreign completed job exposed")
+    database_ids = [int(item["simulation_id"]) for item in items]
+    require(database_ids == sorted(database_ids, reverse=True), "Completed list order must be newest database ID first")
+    for job in expected_jobs:
+        item = next(x for x in items if int(x["slurm_job_id"]) == job["job_id"])
+        require(item["status"] == "COMPLETED" and item["job_type"] == "SIMULATION", "Non-completed or non-SIMULATION row")
+        require(item["file_name"] == job["payload"]["simulation_name"], "Wrong simulation name")
+        require(item["beam_on"] == job["payload"]["beam_on"], "Wrong beam_on")
+        require(item["parent_simulation_id"] is None, "Parent simulation must not have a parent ID")
+        require(item["total_elapsed_time"] >= 0, "Negative elapsed time")
+        require("file_path" not in item, "Internal storage path exposed")
+        config = item.get("config")
+        require(isinstance(config, dict), "Missing configuration from Mnode")
+        require({"world", "xray_tube", "sample", "detector", "physics"} <= config.keys(), "Incomplete Mnode config")
+        for dimension in ("world_size_x_mm", "world_size_y_mm", "world_size_z_mm"):
+            require(math.isclose(float(config["world"][dimension]), float(job["payload"]["config"]["world"][dimension]), rel_tol=1e-8),
+                    f"Wrong config attached to simulation {item['simulation_id']}: {dimension}")
+        job["database_id"] = int(item["simulation_id"])
+    passed(f"Completed simulations, config mapping, and isolation: {ids}")
+    return items
+
+
+def visualization(job):
+    data = call(job["session"], "GET", f"/get_visualization/{job['job_id']}", timeout=90).json()
+    require(isinstance(data["geometry"]["world"], dict), "Invalid world")
+    require(isinstance(data["geometry"]["volumes"], list) and data["geometry"]["volumes"], "No geometry volumes")
+    require(isinstance(data["tracks"]["tracks"], list), "Invalid tracks")
+    passed(f"Visualization geometry and tracks: {job['job_id']}")
+
+
+def spectra(session, parent, expected_noise):
+    data = call(session, "GET", f"/get_simulation_result/{parent}", timeout=90).json()
+    items = data["spectra"]
+    require(isinstance(items, list), "spectra must be a list")
+    names = [item["file_name"] for item in items]
+    require(len(names) == len(set(names)), "Duplicate noise spectrum names")
+    require(set(names) == {job["payload"]["file_name"] for job in expected_noise}, f"Incorrect spectra: {names}")
+    fields = {"final_count", "final_energy_centers", "scaled_count", "average_channel_wise_yield",
+              "se_channel_wise_yield", "spectrum_yield_avg", "spectrum_se"}
+    for job in expected_noise:
+        payload = job["payload"]
+        item = next(x for x in items if x["file_name"] == payload["file_name"])
+        spectrum, config = item["spectrum"], item["config"]
+        require(fields <= spectrum.keys(), "Missing spectrum fields")
+        require("file_path" not in item, "Internal noise path exposed")
+        counts, energies = spectrum["final_count"], spectrum["final_energy_centers"]
+        require(isinstance(counts, list) and isinstance(energies, list), "Spectrum arrays must be lists")
+        require(len(counts) == len(energies) == payload["mca_channels"], "MCA channel length mismatch")
+        require(all(isinstance(x, (int, float)) and math.isfinite(x) and x >= 0 for x in counts), "Invalid count values")
+        require(all(isinstance(x, (int, float)) and math.isfinite(x) for x in energies), "Invalid energy values")
+        require(all(b > a for a, b in zip(energies, energies[1:])), "Energy centers not increasing")
+        aliases = {"current_ma": "current", "live_time_s": "live_time", "fwhm_ev": "fwhm"}
+        for key, value in payload.items():
+            if key in ("parent_simulation_id", "file_name"):
+                continue
+            actual = config[aliases.get(key, key)]
+            require(math.isclose(float(actual), float(value), rel_tol=1e-8, abs_tol=1e-10), f"Noise config mismatch: {key}")
+    passed(f"Parent {parent}: {len(items)} completed spectra with correct names, config and array dimensions")
+    return items
+
+
+def stop(job):
+    data = call(job["session"], "POST", f"/stop_simulation/{job['job_id']}").json()
+    require(int(data["job_id"]) == job["job_id"], "Wrong cancelled job ID")
+    require(data["status"] in ("Stopped", "cancellation_requested"), "Unexpected stop response")
+    if job["merge_id"] is not None:
+        require(int(data["merge_id"]) == int(job["merge_id"]), "Wrong cancelled merge ID")
+    passed(f"Owner cancellation accepted: {job['job_id']}")
+
+
+def registration(user, job_id, kind="SIMULATION", parent=None):
+    return {"user_id": user["id"], "user_uuid": user["uuid"], "slurm_job_id": job_id,
+            "merge_job_id": None, "merge_status": None, "job_type": kind,
+            "simulation_status": "PENDING", "submitted_at": int(time.time()),
+            "beam_on": 100, "cpus": 1, "n_nodes": 1, "node_names": "",
+            "random_seed": 42, "file_path": f"storage/{user['uuid']}/callback_test_{job_id}",
+            "shards_count": 1, "partition": "debug", "parent_simulation_id": parent}
+
+
+def status_payload(status, elapsed):
+    return {"status": status, "simulation_status": status, "merge_status": None,
+            "node_names": [], "n_nodes": 1, "total_elapsed_time": elapsed,
+            "simulation_elapsed_time": elapsed, "merging_elapsed_time": 0,
+            "simulation_started_at": None, "simulation_finished_at": None,
+            "merging_started_at": None, "merging_finished_at": None}
+
+
+def noise_registration(sim_id, name):
+    data = noise_payload(1, name)
+    data.pop("parent_simulation_id")
+    return {"simulation_id": sim_id, **data}
+
+
+def internal_headers(user, key_name="MNODE_API_KEY"):
+    import jwt  # PyJWT, already used in the backend
+    token = jwt.encode({"user_uuid": user["uuid"], "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+                       os.environ["JWT_API_KEY"], algorithm="HS256")
+    return {"x-api-key": os.environ[key_name], "authorization": f"Bearer {token}"}
+
+
+def internal_rejections(session, user):
+    paths = [
+        ("POST", "/submit_simulation", registration(user, 2_000_000_000)),
+        ("GET", f"/get_simulation/1/{user['uuid']}", None),
+        ("GET", "/get_active_simulations", None),
+        ("POST", "/update_simulation_status", {"2000000000": status_payload("COMPLETED", 0)}),
+        ("POST", "/insert_noise_parameters", noise_registration(2_000_000_000, "unauthorized")),
+        ("POST", "/update_simulation_reason", {"slurm_job_id": 2_000_000_000, "status": "FAILED", "reason": "unauthorized test"}),
+        ("POST", "/api_token", {"user_uuid": user["uuid"], "api_key_name": "test-denied", "expires_day": 30}),
+    ]
+    for method, path, body in paths:
+        for headers in ({}, {"x-api-key": "invalid-test-key", "authorization": "Bearer invalid-test-token"}):
+            call(session, method, path, expected=(401, 403), headers=headers, **({"json": body} if body is not None else {}))
+        passed(f"Internal route rejects missing/invalid credentials: {method} {path.split('/')[1]}")
+
+
+def internal_reads(a, ua, ub, job_a, job_b):
+    if not all(os.getenv(key) for key in ("MNODE_API_KEY", "JWT_API_KEY")):
+        skipped("Positive internal reads and terminal cancellation state: set MNODE_API_KEY and JWT_API_KEY")
+        return
+    headers = internal_headers(ua)
+    item = call(a, "GET", f"/get_simulation/{job_a['job_id']}/{ua['uuid']}", headers=headers).json()
+    require(item["user_id"] == ua["id"] and int(item["id"]) == job_a["database_id"], "Internal simulation lookup mismatch")
+    require(item["status"] == "COMPLETED", "Internal status mismatch")
+    call(a, "GET", f"/get_simulation/{job_b['job_id']}/{ua['uuid']}", expected=404, headers=headers)
+    call(a, "GET", f"/get_simulation/{job_b['job_id']}/{ub['uuid']}", expected=(401, 403), headers=headers)
+    rows = call(a, "GET", "/get_active_simulations", headers=headers).json()
+    require(isinstance(rows, list), "Invalid internal active jobs response")
+    require(not {int(x["slurm_job_id"]) for x in rows}.intersection(j["job_id"] for j in SUBMITTED), "Test jobs still active")
+    passed("Internal lookup, JWT ownership, and active jobs")
+
+
+def sdk_test(user):
+    if not all(os.getenv(key) for key in ("FRONT_FASTAPI_API_KEY", "JWT_API_KEY")):
+        skipped("Positive SDK-token issuance and authentication: set FRONT_FASTAPI_API_KEY and JWT_API_KEY")
+        return
+    session = new_session()
+    data = call(session, "POST", "/api_token", headers=internal_headers(user, "FRONT_FASTAPI_API_KEY"),
+                json={"user_uuid": user["uuid"], "api_key_name": f"test-{RUN_ID}", "expires_day": 30}).json()
+    token = data["api_token"]
+    require(isinstance(token, str) and len(token) > 10, "Invalid SDK token")
+    # Assumes the SDK uses Authorization: Bearer <token>; adjust if auth.py differs.
+    session.headers["Authorization"] = f"Bearer {token}"
+    quota(session, user)
+    session.headers["Authorization"] = "Bearer invalid-test-token"
+    call(session, "GET", "/get_quota", expected=(401, 403))
+    passed("SDK token issued, accepted without cookie, invalid token rejected")
+
+
+def public_rejections(a, ua, anonymous, config):
+    # Use valid request bodies to exercise authentication, not Pydantic errors.
+    unauthenticated = [
+        ("POST", "/run_simulation", sim_payload(config, f"noauth-{RUN_ID}")),
+        ("POST", "/run_visualization", vis_payload(config, f"noauth-{RUN_ID}")),
+        ("POST", "/apply_detector_noise", noise_payload(1, f"noauth-{RUN_ID}")),
+        ("GET", "/get_current_simulation", None),
+        ("GET", "/get_visualization/1", None),
+        ("POST", "/stop_simulation/0", None),
+        ("GET", "/get_completed_simulations", None),
+        ("GET", "/get_simulation_result/1", None),
+        ("GET", "/get_quota", None),
+    ]
+    for method, path, body in unauthenticated:
+        call(anonymous, method, path, expected=401, **({"json": body} if body is not None else {}))
+        passed(f"Unauthenticated request blocked: {method} {path}")
+    bad_origin = new_session()
+    call(bad_origin, "POST", "/auth/session", headers={"Origin": "https://invalid.example"}, expected=(401, 403))
+    passed("Untrusted browser origin blocked")
+    invalid_cookie = new_session()
+    invalid_cookie.cookies.set("roboai_xrf_session", "invalid-test-session")
+    call(invalid_cookie, "POST", "/auth/session", expected=401)
+    call(invalid_cookie, "GET", "/get_quota", expected=401)
+    passed("Invalid session cookie blocked")
+    for name in ("../escape", "bad/name", "bad\\name", ".hidden", "   "):
+        submit(a, ua, "SIMULATION", sim_payload(config, name), expected=400)
+    submit(a, ua, "VIS", vis_payload(config, "../escape"), expected=400)
+    submit(a, ua, "NOISE", noise_payload(1, "../escape"), expected=400)
+    submit(a, ua, "SIMULATION", sim_payload(config, "invalid-beam", beam_on=1), expected=422)
+    submit(a, ua, "SIMULATION", {**sim_payload(config, "invalid-thread"), "number_of_threads": 80}, expected=422)
+    call(a, "GET", "/get_current_simulation", params={"job_type": "INVALID"}, expected=422)
+    call(a, "GET", "/get_simulation_result/not-an-int", expected=422)
+    call(a, "GET", "/get_visualization/not-an-int", expected=422)
+    call(a, "POST", "/stop_simulation/not-an-int", expected=422)
+    call(a, "GET", "/get_simulation_result/0", expected=403)
+    call(a, "GET", "/get_visualization/0", expected=403)
+    call(a, "POST", "/stop_simulation/0", expected=403)
+    passed("Invalid names, numeric bounds, job types, path IDs, and missing records rejected")
+
+
+def live_tests(config, args):
+    section("1. AUTHENTICATION, INITIAL QUOTAS, EMPTY STATE AND VALIDATION")
+    a, ua = guest()
+    b, ub = guest()
+    anonymous = new_session()
+    require(ua["id"] != ub["id"] and ua["uuid"] != ub["uuid"], "Guests are not independent")
+    passed("Independent users")
+    initial = {}
+    for session, user in ((a, ua), (b, ub)):
+        initial[user["id"]] = quota(session, user)
+        require(initial[user["id"]][1]["used_seconds"] == 0, "New guest quota is not zero")
+        completed(session, [])
+        for kind in ("SIMULATION", "VIS", "NOISE"):
+            require(progress(session, user, kind) is None, "New guest has active job")
+    passed("Fresh quotas, completed lists and active-job states")
+    public_rejections(a, ua, anonymous, config)
+    internal_rejections(anonymous, ua)
+
+    section("2. SIMULATION AND VISUALIZATION SUBMISSIONS")
+    ja = submit(a, ua, "SIMULATION", sim_payload(config, f"sim-a-{RUN_ID}", args.beam_on))
+    observed = job_progress(ja)
+    if observed is not None:
+        submit(a, ua, "SIMULATION", sim_payload(config, f"duplicate-a-{RUN_ID}", args.beam_on), expected=409)
+        call(a, "GET", f"/get_simulation_result/{observed['id']}", expected=409)
+        submit(a, ua, "NOISE", noise_payload(int(observed["id"]), f"early-noise-{RUN_ID}"), expected=409)
+        completed(a, [])
+        passed("Active parent rejects result retrieval and detector noise; active job excluded from history")
+    else:
+        skipped("A simulation finished before duplicate and incomplete-parent tests")
+    # A cannot be visible in B's active job lookup.
+    require(progress(b, ub, "SIMULATION") is None, "User B sees user A's active simulation")
+    va = submit(a, ua, "VIS", vis_payload(config, f"vis-a-{RUN_ID}"))
+    if job_progress(va) is not None:
+        submit(a, ua, "VIS", vis_payload(config, f"duplicate-vis-{RUN_ID}"), expected=409)
+    else:
+        skipped("VIS completed before duplicate check")
+    jb = submit(b, ub, "SIMULATION", sim_payload(config, f"sim-b-{RUN_ID}", args.beam_on))
+    if job_progress(jb) is not None:
+        submit(b, ub, "SIMULATION", sim_payload(config, f"duplicate-b-{RUN_ID}", args.beam_on), expected=409)
+    else:
+        skipped("B simulation completed before duplicate check")
+    vb = submit(b, ub, "VIS", vis_payload(config, f"vis-b-{RUN_ID}"))
+    require(len({x["job_id"] for x in (ja, jb, va, vb)}) == 4, "Job IDs must be unique")
+    monitor([ja, jb, va, vb], args.monitor_timeout)
+
+    section("3. COMPLETED SIMULATIONS WITH CONFIGURATIONS AND VISUALIZATION DATA")
+    completed(a, [ja], [jb, va, vb])
+    completed(b, [jb], [ja, va, vb])
+    pa, pb = ja["database_id"], jb["database_id"]
+    require(pa != pb, "Parent IDs must be unique")
+    for vis, own, foreign in ((va, ja, b), (vb, jb, a)):
+        visualization(vis)
+        call(foreign, "GET", f"/get_visualization/{vis['job_id']}", expected=403)
+        call(vis["session"], "GET", f"/get_visualization/{own['job_id']}", expected=400)
+    passed("Visualization ownership and job-type restrictions")
+    spectra(a, pa, [])
+    spectra(b, pb, [])
+    call(a, "GET", f"/get_simulation_result/{pb}", expected=403)
+    call(b, "GET", f"/get_simulation_result/{pa}", expected=403)
+    passed("Cross-user simulation results blocked")
+
+    section("4. DETECTOR NOISE AND SPECTRUM RETRIEVAL")
+    submit(a, ua, "NOISE", noise_payload(pb, f"foreign-a-{RUN_ID}"), expected=403)
+    submit(b, ub, "NOISE", noise_payload(pa, f"foreign-b-{RUN_ID}"), expected=403)
+    na = submit(a, ua, "NOISE", noise_payload(pa, f"noise-a1-{RUN_ID}"))
+    if job_progress(na) is not None:
+        submit(a, ua, "NOISE", noise_payload(pa, f"duplicate-noise-{RUN_ID}"), expected=409)
+        spectra(a, pa, [])
+        passed("Active noise excluded from completed spectra")
+    else:
+        skipped("Noise completed before duplicate and active-result checks")
+    nb = submit(b, ub, "NOISE", noise_payload(pb, f"noise-b1-{RUN_ID}"))
+    monitor([na, nb], args.monitor_timeout)
+    spectra(a, pa, [na])
+    spectra(b, pb, [nb])
+    call(a, "GET", f"/get_simulation_result/{na['submission']['simulation_id']}", expected=400)
+    passed("Noise ID cannot be used as parent simulation ID")
+    na2 = submit(a, ua, "NOISE", noise_payload(pa, f"noise-a2-{RUN_ID}", current=0.2))
+    monitor([na2], args.monitor_timeout)
+    spectra(a, pa, [na, na2])
+    spectra(b, pb, [nb])
+    call(a, "GET", f"/get_simulation_result/{pb}", expected=403)
+    call(b, "GET", f"/get_simulation_result/{pa}", expected=403)
+    passed("Completed noise results remain private in both directions")
+
+    section("5. MULTIPLE COMPLETED SIMULATIONS AND CONFIG MAPPING")
+    # Change one geometry value to catch incorrect pairing of configs and metadata.
+    config2 = copy.deepcopy(config)
+    config2["world"]["world_size_x_mm"] = float(config2["world"]["world_size_x_mm"]) * 1.05
+    ja2 = submit(a, ua, "SIMULATION", sim_payload(config2, f"sim-a2-{RUN_ID}", args.beam_on))
+    monitor([ja2], args.monitor_timeout)
+    completed(a, [ja, ja2], [jb, na, na2, va])
+    completed(b, [jb], [ja, ja2, nb, vb])
+    spectra(a, ja2["database_id"], [])
+    spectra(a, pa, [na, na2])
+    passed("Multiple parent configs, result isolation by parent, and history filtering")
+
+    section("6. CANCELLATION, OWNERSHIP AND FINAL QUOTAS")
+    cancel = submit(a, ua, "SIMULATION", sim_payload(config, f"cancel-a-{RUN_ID}", args.beam_on))
+    require(job_progress(cancel) is not None, "Cancellation job finished too fast; increase --beam-on")
+    call(b, "POST", f"/stop_simulation/{cancel['job_id']}", expected=403)
+    call(anonymous, "POST", f"/stop_simulation/{cancel['job_id']}", expected=401)
+    require(job_progress(cancel) is not None, "Cancellation job is already inactive")
+    passed("Foreign and unauthenticated cancellations did not stop the job")
+    stop(cancel)
+    monitor([cancel], args.monitor_timeout)
+    call(a, "POST", f"/stop_simulation/{cancel['job_id']}", expected=409)
+    passed("Repeated cancellation rejected")
+    completed(a, [ja, ja2], [jb, cancel, na, na2, va])
+    for session, user in ((a, ua), (b, ub)):
+        day, usage = quota(session, user)
+        old_day, old_usage = initial[user["id"]]
+        if day == old_day:
+            require(usage["used_seconds"] > old_usage["used_seconds"], "Monitor did not charge quota")
+            passed(f"Quota usage increased: user {user['id']}")
+        else:
+            skipped(f"Quota increase crossed midnight for user {user['id']}")
+        for kind in ("SIMULATION", "VIS", "NOISE"):
+            require(progress(session, user, kind) is None, "Test jobs still active")
+    section("7. INTERNAL READS AND SDK AUTHENTICATION (WHEN KEYS ARE AVAILABLE)")
+    internal_reads(a, ua, ub, ja, jb)
+    if all(os.getenv(key) for key in ("MNODE_API_KEY", "JWT_API_KEY")):
+        state = call(a, "GET", f"/get_simulation/{cancel['job_id']}/{ua['uuid']}", headers=internal_headers(ua)).json()
+        require(str(state["status"]).upper().startswith("CANCELLED"), f"Expected CANCELLED, got {state['status']}")
+        passed("Cancellation reached CANCELLED terminal state in database")
+    sdk_test(ua)
+    print("\nVerify actual Slurm accounting if desired (on Mnode):")
+    ids = [str(job["job_id"]) for job in SUBMITTED] + [str(job["merge_id"]) for job in SUBMITTED if job["merge_id"] is not None]
+    print("sacct -j " + ",".join(ids) + " --format=JobID,State,Elapsed,ExitCode")
+    print("Direct callback write tests: run --callbacks-only --confirm-disposable-db separately.")
+
+
+def callback_tests():
+    """Exercise internal write callbacks on isolated disposable DB, no Slurm jobs."""
+    require(all(os.getenv(key) for key in ("MNODE_API_KEY", "JWT_API_KEY")), "Set MNODE_API_KEY and JWT_API_KEY")
+    section("ISOLATED DATABASE CALLBACK TESTS")
+    a, ua = guest()
+    b, ub = guest()
+    anonymous = new_session()
+    quota(a, ua)
+    quota(b, ub)
+    internal_rejections(anonymous, ua)
+    headers = internal_headers(ua)
+    job_id = 1_800_000_000 + int(uuid.uuid4().hex[:6], 16)
+    noise_job_id = job_id + 1
+    body = registration(ua, job_id)
+    # A signed token for A must not register a job for B, or claim B's ID.
+    call(a, "POST", "/submit_simulation", headers=headers, json=registration(ub, job_id), expected=(401, 403))
+    call(a, "POST", "/submit_simulation", headers=headers, json={**body, "user_id": ub["id"]}, expected=403)
+    passed("Internal registration ownership protection")
+    data = call(a, "POST", "/submit_simulation", headers=headers, json=body).json()
+    parent = int(data["simulation_id"])
+    require(data["status"] == "submitted" and parent > 0, "Registration failed")
+    active = call(a, "GET", "/get_active_simulations", headers=headers).json()
+    require(any(int(item["slurm_job_id"]) == job_id for item in active), "Registered job is not active")
+    passed("Internal job registration and active job lookup")
+    for state, seconds in (("RUNNING", 7), ("COMPLETED", 12), ("COMPLETED", 12), ("COMPLETED", 8)):
+        update = call(a, "POST", "/update_simulation_status", headers=headers,
+                      json={str(job_id): status_payload(state, seconds)}).json()
+        require(str(job_id) in update["updated_simulations"], "Missing update result")
+        item = call(a, "GET", f"/get_simulation/{job_id}/{ua['uuid']}", headers=headers).json()
+        require(item["status"] == state and item["total_elapsed_time"] == (7 if state == "RUNNING" else 12), "Wrong state or elapsed time")
+        _, usage = quota(a, ua)
+        require(usage["used_seconds"] == (7 if state == "RUNNING" else 12), "Quota double charge or incorrect elapsed delta")
+    passed("Status updates, elapsed-time deltas, duplicate and stale elapsed updates")
+    call(a, "POST", "/update_simulation_reason", headers=headers,
+         json={"slurm_job_id": job_id, "status": "COMPLETED", "reason": "integration callback test"})
+    item = call(a, "GET", f"/get_simulation/{job_id}/{ua['uuid']}", headers=headers).json()
+    require(item["reason"] == "integration callback test", "Reason not stored")
+    passed("Update simulation reason")
+    call(a, "GET", f"/get_simulation/{job_id}/{ub['uuid']}", headers=internal_headers(ub), expected=404)
+    call(a, "GET", f"/get_simulation/{job_id}/{ub['uuid']}", headers=headers, expected=(401, 403))
+    passed("Internal lookup ownership and JWT mismatch")
+    noise = call(a, "POST", "/submit_simulation", headers=headers,
+                 json=registration(ua, noise_job_id, "NOISE", parent)).json()
+    noise_id = int(noise["simulation_id"])
+    require(noise_id != parent and noise_id > 0, "Invalid noise registration ID")
+    inserted = call(a, "POST", "/insert_noise_parameters", headers=headers,
+                    json=noise_registration(noise_id, f"callback-noise-{RUN_ID}")).json()
+    require(inserted["status"] == "success" and int(inserted["simulation_id"]) == noise_id, "Noise parameter insert failed")
+    call(a, "POST", "/update_simulation_status", headers=headers,
+         json={str(noise_job_id): status_payload("COMPLETED", 5)})
+    item = call(a, "GET", f"/get_simulation/{noise_job_id}/{ua['uuid']}", headers=headers).json()
+    require(item["parent_simulation_id"] == parent and item["status"] == "COMPLETED", "Noise parent/status mismatch")
+    _, usage = quota(a, ua)
+    require(usage["used_seconds"] == 17, "Noise usage not charged correctly")
+    _, foreign_usage = quota(b, ub)
+    require(foreign_usage["used_seconds"] == 0, "Foreign user charged")
+    active = call(a, "GET", "/get_active_simulations", headers=headers).json()
+    require(not {job_id, noise_job_id}.intersection(int(x["slurm_job_id"]) for x in active), "Terminal fixture still active")
+    passed("Noise parameters inserted, parent linked, quota isolated and active list updated")
+    sdk_test(ua)
+    print("Synthetic database records remain in this disposable database; no Slurm jobs were submitted.")
+
+
+def cleanup():
+    # Never cancel another user's job or a job not created by this script.
+    for job in reversed(SUBMITTED):
+        try:
+            item = progress(job["session"], job["user"], job["kind"])
+            if item is not None and int(item["slurm_job_id"]) == job["job_id"]:
+                response = job["session"].post(BASE_URL + f"/stop_simulation/{job['job_id']}", timeout=20)
+                print(f"Cleanup cancellation {job['job_id']}: HTTP {response.status_code}")
+        except Exception as exc:
+            print(f"Cleanup could not verify job {job['job_id']}: {type(exc).__name__}; check Slurm manually")
+    if SUBMITTED:
+        print("Submitted test job IDs (check on Mnode if necessary):", [j["job_id"] for j in SUBMITTED])
+
+
+def main():
+    global BASE_URL, FRONTEND_URL, POLL_INTERVAL
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", help="Existing valid XRF config.json")
+    parser.add_argument("--base-url", default=BASE_URL)
+    parser.add_argument("--origin", default=FRONTEND_URL)
+    parser.add_argument("--beam-on", type=int, default=BEAM_ON)
+    parser.add_argument("--poll-interval", type=float, default=POLL_INTERVAL)
+    parser.add_argument("--monitor-timeout", type=float, default=MONITOR_TIMEOUT)
+    parser.add_argument("--callbacks-only", action="store_true", help="Synthetic internal tests; no Slurm jobs")
+    parser.add_argument("--confirm-disposable-db", action="store_true", help="Confirm API points to disposable DB and Slurm monitor is stopped")
+    parser.add_argument("--env-file", help="Optional local env file containing internal test keys; never printed")
+    args = parser.parse_args()
+    BASE_URL, FRONTEND_URL, POLL_INTERVAL = args.base_url.rstrip("/"), args.origin, args.poll_interval
+    require(2 <= args.beam_on <= 3_000_000_000 and args.poll_interval > 0 and args.monitor_timeout > 0, "Invalid test arguments")
+    if args.env_file:
+        from dotenv import load_dotenv
+        require(Path(args.env_file).is_file(), "Env file not found")
+        load_dotenv(args.env_file)
+    if args.callbacks_only and not args.confirm_disposable_db:
+        parser.error("--callbacks-only requires --confirm-disposable-db (disposable backend DB, monitor stopped)")
+    print(f"Testing {BASE_URL}; run ID {RUN_ID}")
+    try:
+        if args.callbacks_only:
+            callback_tests()
+        else:
+            live_tests(load_config(args.config), args)
+    except (Exception, KeyboardInterrupt):
+        print(f"\nFAILED after {len(PASSED)} passing checks; {len(SKIPPED)} skipped.", flush=True)
+        if not args.callbacks_only:
+            cleanup()
+        raise
+    finally:
+        for session in SESSIONS:
+            session.close()
+    print(f"\n{'=' * 60}\nALL EXECUTED CHECKS PASSED: {len(PASSED)} | SKIPPED: {len(SKIPPED)}\n{'=' * 60}")
+    for message in SKIPPED:
+        print(f"SKIP: {message}")
+
 
 if __name__ == "__main__":
-
-    config = build_config(build_geometry())
-
-    test_id = uuid.uuid4().hex[:8]
-
-    # ======================================
-    # 1. Create two independent guests
-    # ======================================
-
-    session_a, user_a = create_guest()
-    session_b, user_b = create_guest()
-
-    assert user_a["uuid"] != user_b["uuid"]
-    assert user_a["id"] != user_b["id"]
-
-    try:
-
-        # ======================================
-        # 2. User A: normal simulation
-        # ======================================
-
-        response_a1 = submit_simulation(
-            session_a,
-            user_a,
-            config,
-            name=f"user_a_sim_{test_id}"
-        )
-
-        response_a1.raise_for_status()
-
-        sim_job_a = response_a1.json()["job_id"]
-
-
-        # ======================================
-        # 3. User A: duplicate simulation
-        # ======================================
-
-        response_a2 = submit_simulation(
-            session_a,
-            user_a,
-            config,
-            name=f"user_a_duplicate_{test_id}"
-        )
-
-        assert response_a2.status_code == 409, (
-            "User A duplicate simulation was not blocked"
-        )
-
-        print("PASS: User A duplicate simulation blocked")
-
-
-        # ======================================
-        # 4. User A: visualization
-        # ======================================
-
-        response_a_vis = submit_visualization(
-            session_a,
-            user_a,
-            config,
-            name=f"user_a_vis_{test_id}"
-        )
-
-        response_a_vis.raise_for_status()
-
-        vis_job_a = response_a_vis.json()["job_id"]
-
-
-        # ======================================
-        # 5. User B: normal simulation
-        # ======================================
-
-        response_b1 = submit_simulation(
-            session_b,
-            user_b,
-            config,
-            name=f"user_b_sim_{test_id}"
-        )
-
-        response_b1.raise_for_status()
-
-        sim_job_b = response_b1.json()["job_id"]
-
-
-        # ======================================
-        # 6. User B: duplicate simulation
-        # ======================================
-
-        response_b2 = submit_simulation(
-            session_b,
-            user_b,
-            config,
-            name=f"user_b_duplicate_{test_id}"
-        )
-
-        assert response_b2.status_code == 409, (
-            "User B duplicate simulation was not blocked"
-        )
-
-        print("PASS: User B duplicate simulation blocked")
-
-
-        # ======================================
-        # 7. User B: visualization
-        # ======================================
-
-        response_b_vis = submit_visualization(
-            session_b,
-            user_b,
-            config,
-            name=f"user_b_vis_{test_id}"
-        )
-
-        response_b_vis.raise_for_status()
-
-        vis_job_b = response_b_vis.json()["job_id"]
-
-
-        # ======================================
-        # 8. Display submitted jobs
-        # ======================================
-
-        print("\n===== SUBMITTED JOBS =====")
-
-        print("User A simulation:", sim_job_a)
-        print("User A visualization:", vis_job_a)
-
-        print("User B simulation:", sim_job_b)
-        print("User B visualization:", vis_job_b)
-
-
-        # ======================================
-        # 9. Monitor all four jobs
-        # ======================================
-
-        print("\n===== MONITORING ALL JOBS =====")
-
-        deadline = time.monotonic() + MONITOR_TIMEOUT
-
-        active_a_sim = True
-        active_a_vis = True
-
-        active_b_sim = True
-        active_b_vis = True
-
-        vis_data_a = None
-        vis_data_b = None
-        observed_jobs = {}
-
-        while time.monotonic() < deadline:
-
-            print("\n------------------------------")
-
-            if active_a_sim:
-
-                active_a_sim = get_progress(
-                    session_a,
-                    user_a,
-                    sim_job_a,
-                    job_type="SIMULATION",
-                    observed_jobs=observed_jobs
-                )
-
-            if active_a_vis:
-
-                active_a_vis = get_progress(
-                    session_a,
-                    user_a,
-                    vis_job_a,
-                    job_type="VIS"
-                )
-
-                if not active_a_vis:
-
-                    vis_data_a = get_visualization(
-                        session_a,
-                        user_a,
-                        vis_job_a
-                    )
-
-            if active_b_sim:
-
-                active_b_sim = get_progress(
-                    session_b,
-                    user_b,
-                    sim_job_b,
-                    job_type="SIMULATION",
-                    observed_jobs=observed_jobs
-                )
-
-            if active_b_vis:
-
-                active_b_vis = get_progress(
-                    session_b,
-                    user_b,
-                    vis_job_b,
-                    job_type="VIS"
-                )
-
-                if not active_b_vis:
-
-                    vis_data_b = get_visualization(
-                        session_b,
-                        user_b,
-                        vis_job_b
-                    )
-
-            if not any([
-                active_a_sim,
-                active_a_vis,
-                active_b_sim,
-                active_b_vis
-            ]):
-
-                print("\nNo active jobs remaining.")
-                break
-
-            time.sleep(POLL_INTERVAL)
-
-        else:
-
-            raise TimeoutError(
-                "Monitoring timeout reached"
-            )
-
-
-        # ======================================
-        # 10. Verify visualization retrieval
-        # ======================================
-
-        assert vis_data_a is not None
-        assert vis_data_b is not None
-
-
-        # ======================================
-        # 11. Test visualization ownership
-        # ======================================
-
-        test_unauthorized_access(
-            session_a,
-            user_a,
-            vis_job_b
-        )
-
-        test_unauthorized_access(
-            session_b,
-            user_b,
-            vis_job_a
-        )
-
-
-        # ======================================
-        # DETECTOR NOISE: completed parent jobs
-        # ======================================
-
-        print("\n================================")
-        print("DETECTOR NOISE TEST")
-        print("================================")
-
-        parent_a = get_parent_id(
-            response_a1.json(), observed_jobs, sim_job_a
-        )
-        parent_b = get_parent_id(
-            response_b1.json(), observed_jobs, sim_job_b
-        )
-        assert parent_a != parent_b
-
-        print("User A parent database ID:", parent_a)
-        print("User B parent database ID:", parent_b)
-
-        # Neither user may apply noise to the other user's simulation.
-        for session, user, parent_id, name in (
-            (session_a, user_a, parent_b, f"unauthorized_a_{test_id}"),
-            (session_b, user_b, parent_a, f"unauthorized_b_{test_id}")
-        ):
-            response = submit_noise(session, user, parent_id, name)
-            assert response.status_code == 403, (
-                f"Expected 403 for foreign parent; got {response.status_code}"
-            )
-            print("PASS: Foreign parent simulation rejected")
-
-        # Both users apply noise to their own completed simulations.
-        response_noise_a = submit_noise(
-            session_a, user_a, parent_a, f"noise_a_{test_id}"
-        )
-        response_noise_a.raise_for_status()
-        noise_a = response_noise_a.json()
-        assert noise_a["status"] == "submitted"
-        assert noise_a["file_name"] == f"noise_a_{test_id}"
-        noise_job_a = int(noise_a["job_id"])
-        noise_id_a = int(noise_a["simulation_id"])
-        assert noise_id_a > 0 and noise_id_a != parent_a
-
-        response_noise_b = submit_noise(
-            session_b, user_b, parent_b, f"noise_b_{test_id}"
-        )
-        response_noise_b.raise_for_status()
-        noise_b = response_noise_b.json()
-        assert noise_b["status"] == "submitted"
-        assert noise_b["file_name"] == f"noise_b_{test_id}"
-        noise_job_b = int(noise_b["job_id"])
-        noise_id_b = int(noise_b["simulation_id"])
-        assert noise_id_b > 0 and noise_id_b != parent_b
-        assert noise_id_a != noise_id_b
-        assert noise_job_a != noise_job_b
-
-        print("PASS: Both noise submissions accepted")
-        print("User A noise job/database ID:", noise_job_a, noise_id_a)
-        print("User B noise job/database ID:", noise_job_b, noise_id_b)
-
-        monitor_noise_jobs([
-            (session_a, user_a, noise_job_a),
-            (session_b, user_b, noise_job_b)
-        ])
-
-        print("PASS: Both noise jobs left active monitoring")
-        print("Verify final noise status and stored parameters in SQLite.")
-
-        # ======================================
-        # 12. Submit a new job for cancellation
-        # ======================================
-
-        print("\n================================")
-        print("SIMULATION CANCELLATION TEST")
-        print("================================")
-
-        response_cancel = submit_simulation(
-            session_a,
-            user_a,
-            config,
-            name=f"user_a_cancel_{test_id}",
-            beam_on=10000000
-        )
-
-        response_cancel.raise_for_status()
-
-        cancellation_job = response_cancel.json()
-
-        cancel_job_id = cancellation_job["job_id"]
-
-        cancel_merge_id = cancellation_job["merge_id"]
-
-        print("\nCancellation test job:", cancel_job_id)
-        print("Cancellation merge job:", cancel_merge_id)
-
-
-        # ======================================
-        # 13. Verify job is active
-        # ======================================
-
-        active = get_progress(
-            session_a,
-            user_a,
-            cancel_job_id,
-            job_type="SIMULATION"
-        )
-
-        assert active, (
-            "Cancellation test job is not active. "
-            "It may have finished too quickly."
-        )
-
-        print("PASS: Cancellation test job is active")
-
-
-        # ======================================
-        # 14. User B attempts to stop User A job
-        # ======================================
-
-        test_unauthorized_stop(
-            session_b,
-            user_b,
-            cancel_job_id
-        )
-
-
-        # ======================================
-        # 15. Verify unauthorized stop did not
-        #     remove User A's simulation
-        # ======================================
-
-        active = get_progress(
-            session_a,
-            user_a,
-            cancel_job_id,
-            job_type="SIMULATION"
-        )
-
-        assert active, (
-            "Job is no longer active before authorized "
-            "cancellation. Check its Slurm status."
-        )
-
-        print("PASS: Job remains active")
-
-
-        # ======================================
-        # 16. User A stops own simulation
-        # ======================================
-
-        response_stop = stop_simulation(
-            session_a,
-            user_a,
-            cancel_job_id
-        )
-
-        response_stop.raise_for_status()
-
-        stop_data = response_stop.json()
-
-        assert int(stop_data["job_id"]) == int(
-            cancel_job_id
-        )
-
-        assert stop_data["status"] in (
-            "cancellation_requested",
-            "Stopped"
-        )
-
-        if cancel_merge_id is not None:
-
-            assert int(stop_data["merge_id"]) == int(
-                cancel_merge_id
-            )
-
-        print("PASS: Authorized cancellation requested")
-
-
-        # ======================================
-        # 17. Wait for monitoring agent
-        # ======================================
-
-        print("\n--- MONITORING CANCELLED JOB ---")
-
-        wait_until_inactive(
-            session_a,
-            user_a,
-            cancel_job_id,
-            job_type="SIMULATION",
-            timeout=120
-        )
-
-
-        # ======================================
-        # 18. Attempt to stop the same job again
-        # ======================================
-
-        print("\n--- REPEATED CANCELLATION TEST ---")
-
-        response_repeat = stop_simulation(
-            session_a,
-            user_a,
-            cancel_job_id
-        )
-
-        assert response_repeat.status_code == 409, (
-            "Expected HTTP 409 for inactive simulation, "
-            f"received {response_repeat.status_code}"
-        )
-
-        print("PASS: Repeated cancellation blocked")
-
-
-        # ======================================
-        # 19. Test cancellation without login
-        # ======================================
-
-        print("\n--- UNAUTHENTICATED CANCELLATION TEST ---")
-
-        response_no_auth = requests.post(
-            f"{BASE_URL}/stop_simulation/{cancel_job_id}",
-            headers={
-                "Origin": FRONTEND_URL
-            },
-            timeout=20
-        )
-
-        print("Status:", response_no_auth.status_code)
-
-        assert response_no_auth.status_code == 401
-
-        print("PASS: Unauthenticated cancellation blocked")
-
-
-        # ======================================
-        # 20. Final test results
-        # ======================================
-
-        print("\n================================")
-        print("ALL API INTEGRATION TESTS PASSED")
-        print("================================")
-
-        print("PASS: Guest authentication")
-        print("PASS: Cookie reuse")
-        print("PASS: Independent user sessions")
-        print("PASS: Multiple-user submission")
-        print("PASS: Duplicate simulation protection")
-        print("PASS: Simulation monitoring")
-        print("PASS: Visualization submission")
-        print("PASS: Visualization monitoring")
-        print("PASS: Geometry retrieval")
-        print("PASS: Photon track retrieval")
-        print("PASS: Visualization ownership protection")
-        print("PASS: Unauthorized cancellation blocked")
-        print("PASS: Authorized cancellation requested")
-        print("PASS: Job removed from active monitoring")
-        print("PASS: Repeated cancellation blocked")
-        print("PASS: Unauthenticated cancellation blocked")
-        print("PASS: Noise parent ownership protection")
-        print("PASS: Detector noise submission for both users")
-        print("PASS: Noise jobs left active monitoring")
-
-        print("\n--- FINAL JOB INFORMATION ---")
-
-        print("User A simulation:", sim_job_a)
-        print("User A visualization:", vis_job_a)
-
-        print("User B simulation:", sim_job_b)
-        print("User B visualization:", vis_job_b)
-
-        print("Cancellation test job:", cancel_job_id)
-        print("Cancellation merge job:", cancel_merge_id)
-        print("User A noise job:", noise_job_a)
-        print("User B noise job:", noise_job_b)
-        print("Noise database IDs:", noise_id_a, noise_id_b)
-
-        print("\nVerify final Slurm states on Mnode:")
-        print(
-            f"sacct -j {noise_job_a},{noise_job_b} "
-            "--format=JobID,State,Elapsed,ExitCode"
-        )
-
-        print(
-            f"sacct -j {cancel_job_id},{cancel_merge_id} "
-            "--format=JobID,State,Elapsed,ExitCode"
-        )
-
-    finally:
-
-        session_a.close()
-        session_b.close()
+    main()

@@ -19,6 +19,8 @@ from database.client import (
     request_stop_simulation,
     request_visualization_files,
     validate_simulation,
+    request_completed_spectra,
+    request_completed_configs,
 )
 from database.database_function import (
     check_simulation_ownership,
@@ -42,6 +44,7 @@ from database.database_function import (
     update_simulation_status,
     update_status_reason,
     update_usage_quota,
+    get_noise_files_by_parent_id
 )
 from database.limit import check_user_simulation_limits
 from database.noise_model import NoiseRequest, NoiseSubmission, RemoteNoiseRequest
@@ -410,7 +413,7 @@ def get_visualization(
     user_uuid = user["uuid"]
     db, cursor = connect_db()
     try:
-        simulation = check_simulation_ownership(cursor, job_id, user_uuid)
+        simulation = check_simulation_ownership(cursor, job_id=job_id, user_uuid=user_uuid)
         if simulation is None:
             raise HTTPException(403, detail="Invalid simulation request")
         if simulation["job_type"] != "VIS":
@@ -433,7 +436,7 @@ def stop_simulation(
     user_uuid = user["uuid"]
     db, cursor = connect_db()
     try:
-        simulation = check_simulation_ownership(cursor, job_id, user_uuid)
+        simulation = check_simulation_ownership(cursor, job_id=job_id, user_uuid=user_uuid)
         if simulation is None:
             raise HTTPException(403, detail="Invalid simulation request")
 
@@ -612,7 +615,7 @@ def get_simulation(
 
     db, cursor = connect_db()
     try:
-        simulation = check_simulation_ownership(cursor, slurm_job_id, user_uuid)
+        simulation = check_simulation_ownership(cursor, job_id=slurm_job_id, user_uuid=user_uuid)
         if simulation is None:
             raise HTTPException(404, detail="Simulation not found")
 
@@ -857,41 +860,30 @@ def get_api_token(
         raise HTTPException(500, detail="Failed to create API token") from e
     finally:
         db.close()
-
+        
 
 @app.get("/get_completed_simulations")
 def get_completed_simulations(
-    user_id: int,
-    user_uuid: str,
-    job_type: str,
-    parent_simulation_id: int | None = None,
-    x_api_key: str = Header(default=None),
-    authorization: str | None = Header(default=None)
+    user: dict = Depends(get_authenticated_user)
 ):
-
-    verify_api_key(x_api_key, FRONT_FASTAPI_API_KEY)
-    user_uuid = check_authorization(authorization, user_uuid)
-
     db, cursor = connect_db()
 
     try:
-        verify_user_id(cursor, user_id, user_uuid)
 
-        files = get_completed_user_simulation(
+        simulations = get_completed_user_simulation(
             db,
             cursor,
-            job_type,
-            user_id,
-            parent_simulation_id
+            user_id=user["id"],
+            job_type="SIMULATION",
+            include_file_path=True
         )
-
-        return {"completed_files": files}
 
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
         logger.exception("Database operation failed")
+
         raise HTTPException(
             status_code=500,
             detail="Failed to get simulation files"
@@ -900,7 +892,187 @@ def get_completed_simulations(
     finally:
         db.close()
 
+    if not simulations:
+        return {"completed_files": []}
 
+    file_paths = [
+        simulation.pop("file_path")
+        for simulation in simulations
+    ]
+
+    response = request_completed_configs(
+        user_uuid=user["uuid"],
+        file_paths=file_paths
+    )
+
+    configs = response["configs"]
+
+    if len(configs) != len(simulations):
+        raise HTTPException(
+            502,
+            detail="Configuration response mismatch"
+        )
+
+    for simulation, config in zip(simulations, configs):
+
+        simulation["config"] = config
+
+    return {"completed_files": simulations}
+
+        
+@app.get("/get_simulation_result/{parent_simulation_id}")
+def get_simulation_result(
+    parent_simulation_id: int,
+    user: dict = Depends(get_authenticated_user)
+):
+    user_uuid = user["uuid"]
+
+    db, cursor = connect_db()
+
+    try:
+        simulation = check_simulation_ownership(
+            cursor,
+            user_uuid=user_uuid,
+            simulation_id=parent_simulation_id
+        )
+
+        if simulation is None:
+            raise HTTPException(
+                403,
+                detail="Invalid simulation request"
+            )
+
+        if simulation["job_type"] != "SIMULATION":
+            raise HTTPException(
+                400,
+                detail="Id is not simulation job type"
+            )
+
+        if simulation["status"] != "COMPLETED":
+            raise HTTPException(
+                409,
+                detail="Simulation has not completed successfully"
+            )
+
+        spectrum_file_paths = get_noise_files_by_parent_id(
+            cursor,
+            parent_simulation_id
+        )
+
+    finally:
+        db.close()
+
+    if not spectrum_file_paths:
+        return {"spectra": []}
+
+    return request_completed_spectra(
+        user_uuid=user_uuid,
+        file_paths=spectrum_file_paths
+    )
+        
+
+@app.get("/get_quota")
+def get_quota_usage(
+    user: dict = Depends(get_authenticated_user)
+):
+    db, cursor = connect_db()
+
+    try:
+        usage = get_or_create_daily_quota(
+            cursor,
+            user,
+            finland_now().date().isoformat()
+        )
+
+        if usage is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to retrieve quota"
+            )
+
+        db.commit()
+
+        return {
+            "user_id": user["id"],
+            "role": user["role"],
+            "limit_seconds": usage["limit_seconds"],
+            "used_seconds": usage["used_seconds"],
+            "remaining_seconds": max(
+                0,
+                usage["limit_seconds"] - usage["used_seconds"]
+            )
+        }
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+
+        
+        
 @app.get("/get_simulation_config")
 def get_simulation_config(
     user_id: int,
