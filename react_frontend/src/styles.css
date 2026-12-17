@@ -2583,3 +2583,111 @@ pre {
     width: 30px;
     height: 30px;
 }
+
+/* Session and completed simulations */
+.preview-notice, .daily-quota, .spectrum-panel .tools {
+    flex-wrap: wrap;
+}
+
+.daily-quota {
+    display: flex;
+    align-items: center;
+    gap: 4px 12px;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.daily-quota b {
+    color: var(--ink);
+}
+
+.noise-form, .noise-fields {
+    display: grid;
+    gap: 12px;
+}
+
+.noise-fields .row {
+    align-items: end;
+}
+
+.noise-form .dv, .results-view .legend, .results-view [role=status] {
+    overflow-wrap: anywhere;
+}
+
+.request-error {
+    color: var(--bad);
+}
+
+.results-view button:disabled, .daily-quota button:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.rbody pre + .ch {
+    margin-top: 16px;
+}
+
+.results-view .rgrid {
+    min-height: 310px;
+}
+
+@container (max-width:860px) {
+    .results-view .rgrid {
+        flex: none;
+        grid-template-rows: auto auto;
+    }
+    .results-view .spectrum-panel .fig {
+        flex: none;
+        height: 300px;
+    }
+}
+
+@media (max-width:640px) {
+    .daily-quota {
+        width: 100%;
+        margin-left: 0;
+    }
+}
+
+/* Native fullscreen and a viewport fallback for embedded browsers. */
+body:has(.is-fullscreen) {
+    overflow: hidden;
+}
+
+.geo3d-canvas.is-fullscreen, .spectrum-panel.is-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    border-radius: 0;
+    border: 0;
+}
+
+.spectrum-panel.is-fullscreen .fig.spec {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+}
+
+.geo3d-canvas .fullscreen-toggle {
+    padding: 0 7px;
+}
+
+@container (max-width:610px) {
+    .geo3d-overlay .fullscreen-toggle span {
+        display: none;
+    }
+}
+
+@container (max-width:465px) {
+    .fullscreen-toggle span {
+        display: none;
+    }
+    .geo3d-mode {
+        top: 50px;
+        left: 10px;
+        right: auto;
+    }
+}

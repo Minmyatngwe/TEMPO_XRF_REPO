@@ -173,6 +173,24 @@ export function getCurrentSimulation(
 }
 
 
+export function getQuota(signal) {
+    return api('/get_quota', { signal });
+}
+
+export function getCompletedSimulations(signal) {
+    return api('/get_completed_simulations', { signal });
+}
+
+// The parent is the database ID from completed_files, separate from the Slurm ID.
+export function getSimulationResult(parentSimulationId, signal) {
+    if (!Number.isSafeInteger(parentSimulationId) || parentSimulationId < 1) {
+        throw new TypeError('Expected a positive simulation ID.');
+    }
+
+    return api(`/get_simulation_result/${parentSimulationId}`, { signal });
+}
+
+
 // Retrieve completed visualization
 export function getVisualization(jobId, signal) {
     return api(

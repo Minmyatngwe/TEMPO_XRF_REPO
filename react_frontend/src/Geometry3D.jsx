@@ -3,6 +3,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, TransformControls, Line, GizmoHelper, GizmoViewport } from '@react-three/drei';
 import { Vector3, Quaternion } from 'three';
 import { positionOf, anglesOf, clamp, separation } from './geometryMath.js';
+import FullscreenPanel from './FullscreenPanel.jsx';
 
 // -----------------------------------------------------------------------------
 // 01. Shared constants and numeric helpers
@@ -509,8 +510,6 @@ function CameraRig({ radius, view, revision }) {
 
         const half = radius * 1.16 * Math.max(1, 1 / aspect);
 
-        camera.zoom = 1;
-
         camera.left = -half * aspect;
 
         camera.right = half * aspect;
@@ -523,6 +522,13 @@ function CameraRig({ radius, view, revision }) {
 
         camera.far = radius * 30 + 100;
 
+        camera.updateProjectionMatrix();
+        invalidate();
+    }, [camera, size.width, size.height, radius, invalidate]);
+
+    // Resizing the viewport should preserve the user's orbit, pan and zoom.
+    useLayoutEffect(() => {
+        camera.zoom = 1;
         const direction = view === 'top' ? [0, 1, .0001] : view === 'front' ? [0, 0, 1] : [1, .80, 1.18];
 
         camera.position.copy(new Vector3(...direction).normalize().multiplyScalar(radius * 3.5));
@@ -541,7 +547,7 @@ function CameraRig({ radius, view, revision }) {
 
         invalidate();
 
-    }, [camera, size.width, size.height, radius, view, revision, invalidate]);
+    }, [camera, radius, view, revision, invalidate]);
 
     return <OrbitControls
         ref={controls}
@@ -814,7 +820,7 @@ export default function Geometry3D({ readModel, update, choose }) {
 
         </div>
 
-        <div className="geo3d-canvas">
+        <FullscreenPanel className="geo3d-canvas" label="3D view">{fullscreen => <>
 
             <CanvasBoundary>
                 <Canvas
@@ -856,6 +862,7 @@ export default function Geometry3D({ readModel, update, choose }) {
                         setRevision(n => n + 1);
                     }}
                 >Fit</button>
+                {fullscreen}
             </div>
 
             <div className="geo3d-reference">Reference rings · {fmt(referenceStep(radius))} mm spacing</div>
@@ -877,7 +884,7 @@ export default function Geometry3D({ readModel, update, choose }) {
                 >Move part</button>
             </div>
 
-        </div>
+        </>}</FullscreenPanel>
 
         {live
             ? <div className="geo3d-controls">

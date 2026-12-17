@@ -1,14 +1,27 @@
 import { useEffect, useState } from 'react';
 import { startPrototype } from './prototype.jsx';
 import { initializeSession } from './backendApi.js';
+import { useQuota } from './useResults.js';
+import { duration } from './results.js';
 
 function Brand({mobile=false}: {mobile?:boolean}) {
   return <a className="home" href="#home" title="Back to welcome page" aria-label="RoboAI XRF Simulator, back to welcome page"><span className={mobile?'logo sm':'logo'}><img src="/roboai_logo_bear.png" alt="RoboAI"/></span>{mobile?<b>XRF Simulator</b>:<span className="prod"><small>ROBOAI</small><b>XRF Simulator</b></span>}</a>;
 }
 function Sidebar() {
-  return <aside className="sb" id="sb" aria-label="Parameters"><div className="sbh"><Brand/><button className="ib" id="helpBtn" type="button" aria-pressed="false" aria-label="Show all hints" title="Show all hints" data-ic="book"/><button className="ib xm" id="sbClose" type="button" aria-label="Close parameters panel" data-ic="x"/></div><div className="sbb" id="side"/><div className="sbf"><div className="ask" id="rstAsk" hidden><span>Reset parameters to defaults? Demo runs, custom materials and demo quota are kept.</span><div className="nav2"><button type="button" className="btn pri sm" id="rstYes">Reset</button><button type="button" className="btn sm" id="rstNo">Cancel</button></div></div><div className="rstat" id="rstat" aria-live="polite"/><div className="runrow"><button className="ib bd" id="rstBtn" type="button" aria-label="Reset parameters to defaults" title="Reset parameters to defaults" aria-expanded="false" aria-controls="rstAsk" data-ic="reset"/><button className="runb" id="runBtn" type="button">Run</button></div></div></aside>;
+  return <aside className="sb" id="sb" aria-label="Parameters"><div className="sbh"><Brand/><button className="ib" id="helpBtn" type="button" aria-pressed="false" aria-label="Show all hints" title="Show all hints" data-ic="book"/><button className="ib xm" id="sbClose" type="button" aria-label="Close parameters panel" data-ic="x"/></div><div className="sbb" id="side"/><div className="sbf"><div className="ask" id="rstAsk" hidden><span>Reset parameters to defaults? Your runs, custom materials and saved response settings will be kept.</span><div className="nav2"><button type="button" className="btn pri sm" id="rstYes">Reset</button><button type="button" className="btn sm" id="rstNo">Cancel</button></div></div><div className="rstat" id="rstat" aria-live="polite"/><div className="runrow"><button className="ib bd" id="rstBtn" type="button" aria-label="Reset parameters to defaults" title="Reset parameters to defaults" aria-expanded="false" aria-controls="rstAsk" data-ic="reset"/><button className="runb" id="runBtn" type="button">Run</button></div></div></aside>;
 }
 function MobileBar(){return <div className="mbar"><button className="mb" id="sbOpen" type="button" aria-controls="sb" aria-expanded="false"><span data-ic="sliders"/>Parameters</button><Brand mobile/><button className="runb sm" id="runBtn2" type="button">Run</button></div>}
+function DailyQuota() {
+    const { data, error, loading, refresh } = useQuota();
+    return <span className="daily-quota">
+        {error ? <span>Quota unavailable · {error}</span> : data ?
+            <span>Daily quota · <b>{duration(data.remaining_seconds)}</b> left of {duration(data.limit_seconds)} · {duration(data.used_seconds)} used</span>
+            : <span>Loading daily quota…</span>}
+        <button type="button" className="lnk" onClick={refresh} disabled={loading}
+            aria-label="Refresh daily quota">{error ? 'Retry' : 'Refresh'}</button>
+    </span>;
+}
+
 let initialized = false;
 
 export default function App() {
@@ -52,12 +65,7 @@ export default function App() {
 
                 setSessionStatus("Connected");
 
-                setSessionMessage(
-    `Authenticated as ${data.user.role}. ` +
-    `Simulation execution connected. Spectrum retrieval pending.`
-);
-
-                console.log("Backend session established");
+                setSessionMessage(`Signed in as ${data.user.role}`);
 
             } catch (error) {
 
@@ -102,6 +110,7 @@ export default function App() {
                         <strong>{sessionStatus}</strong>
 
                         <span>{sessionMessage}</span>
+                        {sessionStatus === "Connected" && <DailyQuota />}
 
                     </div>
 

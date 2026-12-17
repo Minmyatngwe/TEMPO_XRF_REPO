@@ -1,4 +1,9 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import FullscreenPanel from './FullscreenPanel.jsx';
+import { duration, noiseRequest, spectrumCsv } from './results.js';
+import {
+    refreshQuota, simulationInactive, useCompletedSimulations, useDetectorNoise, useSpectra
+} from './useResults.js';
 import { buildSimulationConfig } from './simulationConfig.js';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -12,7 +17,7 @@ import {
 } from './backendApi.js';
 import { clamp, separation } from './geometryMath.js';
 
-// Transitional prototype controller. No backend requests or real scientific output.
+// Shared helpers for the parameter editor and simulation views.
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({
     '&': '&amp;',
@@ -24,11 +29,6 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({
 const clone = o => JSON.parse(JSON.stringify(o));
 const rad = a => a * Math.PI / 180;
 const pad = n => String(n).padStart(2, '0');
-const today = () => {
-    const d = new Date();
-    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
-};
-
 /* Elements: K/L absorption edges (keV), fluorescence yield, lines [name, keV, relative intensity] */
 const EL = {
     Al: [1.56, .04, [['Kα', 1.487, 1]]],
@@ -961,6 +961,7 @@ const XA = [
             },
             {
                 k: 'x.gain',
+                min: .001,
                 l: 'Gain',
                 u: 'keV/ch',
                 o: 'Gain (keV/channel)'
@@ -974,7 +975,7 @@ const XA = [
                 k: 'x.zero',
                 l: 'Zero offset',
                 u: 'keV',
-                min: -10,
+                min: -1,
                 o: 'Zero offset (keV)'
             },
             { k: 'x.fano', l: 'Fano factor', o: 'Fano factor' },
@@ -991,12 +992,14 @@ const XA = [
         f: [
             {
                 k: 'x.ch',
+                min: 1,
                 l: 'MCA channels',
                 step: 1,
                 o: 'MCA channels'
             },
             {
                 k: 'x.chunk',
+                min: 1,
                 l: 'Chunk size',
                 step: 1,
                 h: 'Backend batching parameter; affects speed only, not results.',
@@ -1004,6 +1007,7 @@ const XA = [
             },
             {
                 k: 'x.buckets',
+                min: 1,
                 l: 'Buckets',
                 step: 1,
                 o: 'Number of buckets'
@@ -1084,7 +1088,7 @@ const GI = {
 };
 const ic = (n, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]}</svg>`;
 
-let S, KN = 1, cur = null, RUN = null, SIDE = false, DONE = null, TM = [], SAVED = 'Changes save automatically', tt;
+let S, RUN = null, SIDE = false, SAVED = 'Changes save automatically', tt;
 const KEY = 'xrf-react-preview-v1';
 const get = k => {
     const [a, b] = k.split('.');
@@ -1128,11 +1132,7 @@ function fresh() {
     const o = clone(DEF);
     Object.assign(o, {
         mats: {},
-        quota: 180,
-        runs: [],
-        sel: 0,
         saved: [],
-        meas: null,
         view: 'home',
         ui: {
             open: {},
@@ -1149,7 +1149,7 @@ function fresh() {
             draft: null,
             focus: null,
             theme: 'system',
-            rtab: 'peaks'
+            rtab: 'resp'
         }
     });
     return o
@@ -1168,124 +1168,8 @@ const filtT = (c, E) => {
 };
 const tubeSpec = (c, E) => E > 0 && E < c.t.kv ? (c.t.kv - E) / E * filtT(c, E) : 0;
 
-function detEff(c, E) {
-    const m = c.d.mat === 'G4_Ge' ? MU.Ge : c.d.mat === 'G4_CADMIUM_TELLURIDE' ? MU.CdTe : MU.Si;
-    let e = 1 - Math.exp(-m(E) * Math.max(c.d.t, 0));
-    if (c.d.housing) e *= Math.exp(-MU.Be(E) * c.d.wt / 1000);
-    return e
-}
-const pathT = (c, E) => c.s.env === 'G4_AIR' ? Math.exp(-MU.air(E) * c.d.dist) : 1;
 const shellOf = el => EL[el][2][0][0][0];
 const exList = m => Object.keys(m.comp).filter(el => EL[el]).map(el => ({ el, edge: EL[el][0], sh: shellOf(el) }));
-
-function comps(c, x) {
-    const kv = c.t.kv, om = Math.PI * c.d.r ** 2 / Math.max(c.d.dist, .1) ** 2 / (4 * Math.PI);
-    const base = KN * Math.max(c.t.ma, 0) * Math.max(x.live, 0) * om, eff = E => detEff(c, E) * pathT(c, E);
-    const m = c.mat, sat = 1 - Math.exp(-Math.max(c.s.t, 0) / (.03 * 7.874 / (m.rho || 5))), lines = [];
-    if (c.p.fluo !== false) for (const [el, fr] of Object.entries(m.comp)) {
-        const e = EL[el];
-        if (!e || kv <= e[0]) continue;
-        let ex = 0;
-        for (let E = e[0]; E < kv; E += .1)ex += tubeSpec(c, E) * (e[0] / E) ** 3 * .1;
-        for (const [lb, E, rel] of e[2]) lines.push({
-            lb: el + ' ' + lb,
-            E,
-            a: base * fr * e[1] * ex * sat * rel * eff(E),
-            k: 'Fluorescence'
-        });
-    }
-    const an = ANODE[c.t.anode];
-    if (an && kv > an.edge) {
-        const s0 = CINT(kv) * .004 * .12 * Math.min(1, ((kv - an.edge) / an.edge) ** 1.5 / 4), th = rad(180 - separation(c.t, c.d));
-        for (const [lb, E, rel] of an.lines) {
-            const A = base * s0 * rel * filtT(c, E), Ec = E / (1 + E / 511 * (1 - Math.cos(th)));
-            lines.push({
-                lb,
-                E,
-                a: A * .35 * eff(E),
-                k: 'Rayleigh scatter'
-            });
-            lines.push({
-                lb,
-                E: Ec,
-                a: A * .65 * eff(Ec),
-                k: 'Compton scatter',
-                wf: 2.5
-            });
-        }
-    }
-    const hs = c.d.housing ? 1 : 1.6;
-    return { lines, cont: E => base * .004 * hs * tubeSpec(c, E) * eff(E) };
-}
-const fwE = (E, x) => Math.sqrt(Math.max(x.fwhm ** 2 + 5.546 * x.fano * x.pair * (E - x.ref) * 1000, 400));
-
-function rng(seed) {
-    let a = seed >>> 0;
-    return () => {
-        a |= 0;
-        a = a + 0x6D2B79F5 | 0;
-        let t = Math.imul(a ^ a >>> 15, 1 | a);
-        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-        return ((t ^ t >>> 14) >>> 0) / 4294967296
-    }
-}
-
-function buildSpec(c, x, seed) {
-    const n = Math.max(256, Math.min(8192, Math.round(x.ch) || 2048)), g = x.gain > 0 ? x.gain : .025, z = +x.zero || 0, live = Math.max(x.live, 1e-6);
-    const { lines, cont } = comps(c, x), xs = new Array(n), ys = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-        xs[i] = z + (i + .5) * g;
-        if (xs[i] > .9) ys[i] = cont(xs[i]) * g
-    }
-    const fl = lines.filter(l => l.k === 'Fluorescence'), big = (fl.length ? fl : lines).reduce((a, l) => l.a > a.a ? l : a, { a: 0, lb: '—', E: 6.4 });
-    if (big.a > 0) lines.push({
-        lb: big.lb + ' sum',
-        E: 2 * big.E,
-        a: big.a ** 2 * x.pu * 1e-6 / live,
-        k: 'Pile-up sum'
-    });
-    for (const l of lines) {
-        if (!(l.a > 0)) continue;
-        const s = fwE(l.E, x) / 2355 * (l.wf || 1), i0 = Math.max(0, Math.floor((l.E - 4 * s - z) / g)), i1 = Math.min(n - 1, Math.ceil((l.E + 4 * s - z) / g)), k = l.a * g / (s * 2.5066);
-        for (let i = i0; i <= i1; i++) {
-            const d = (xs[i] - l.E) / s;
-            ys[i] += k * Math.exp(-d * d / 2)
-        }
-    }
-    const r = rng(seed);
-    let tot = 0;
-    for (let i = 0; i < n; i++) {
-        const l = ys[i];
-        let v;
-        if (l <= 0) v = 0; else if (l < 40) {
-            const L = Math.exp(-l);
-            let p = 1, k = 0;
-            do {
-                k++;
-                p *= r()
-            } while (p > L);
-            v = k - 1
-        }
-        else v = Math.max(0, Math.round(l + Math.sqrt(l) * Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(6.2832 * r())));
-        ys[i] = v;
-        tot += v;
-    }
-    return {
-        xs,
-        ys: Array.from(ys),
-        lines,
-        big,
-        total: tot,
-        rate: tot / live,
-        xmax: Math.min(z + n * g, c.t.kv + 1)
-    };
-}
-
-function calib() {
-    KN = 1;
-    const L = comps(snap(fresh()), DEF.x).lines.find(l => l.lb === 'Fe Kα');
-    KN = L && L.a > 0 ? 1.2e5 / L.a : 1
-}
 
 function checks() {
     const out = [], s = S.s, t = S.t, d = S.d, m = matOf(S), pos = v => typeof v === 'number' && v > 0;
@@ -1443,23 +1327,6 @@ prog: () => {
         `}
     `;
 },
-    legend: () => cur ? `<span><i style="background:var(--acc)"></i>Illustrative · ${esc(S.runs[S.sel].id)}</span>${cur.mx ? `<span><i style="background:var(--ink)"></i>Measured · ${esc(S.meas.name)}</span>` : ''}` : '',
-    figs: () => {
-        if (!cur) return '';
-        const b = cur.big;
-        return [
-            [cnt(cur.total), 'Total counts'],
-            [(cur.rate / 1000).toFixed(1) + ' kcps', 'Count rate'],
-            [cnt(b.a), b.lb + ' net counts'],
-            [Math.round(fwE(b.E, S.x)) + ' eV', b.lb + ' resolution'],
-            [(cur.rate * S.x.pu * 1e-4).toFixed(2) + '%', 'Pile-up probability']
-        ].map(([v, l]) => `<div><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')
-    },
-    peaks: () => {
-        if (!cur) return '';
-        const L = cur.lines.filter(l => l.a > cur.big.a * 1e-4 && l.E < cur.xmax).sort((a, b) => b.a - a.a).slice(0, 10);
-        return `<table><thead><tr><th>Peak</th><th>Source</th><th class="n">Energy keV</th><th class="n">Net counts</th></tr></thead><tbody>${L.map(l => `<tr><td>${esc(l.lb)}</td><td>${l.k}</td><td class="n">${l.E.toFixed(3)}</td><td class="n">${cnt(l.a)}</td></tr>`).join('')}</tbody></table>`
-    },
     saved: () => S.saved.length ? S.saved.map((s, i) => `<button type="button" class="chip" data-svload="${i}">${esc(s.name)}</button>`).join('') : '<span class="dv">No saved parameter sets yet.</span>'
 };
 const cnt = v => v >= 1e9 ? +(v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? +(v / 1e6).toFixed(2) + 'M' : v >= 1e4 ? +(v / 1e3).toFixed(1) + 'k' : v >= 10 ? String(Math.round(v)) : String(+(+v).toFixed(2));
@@ -1688,6 +1555,7 @@ function Field({ f }) {
             id={id}
             type="number"
             inputMode="decimal"
+            required={f.k.startsWith('x.')}
             step={f.step || 'any'}
             min={f.min ?? 0}
             max={f.max}
@@ -1825,12 +1693,12 @@ function renderFoot() {
     }
 }
 
-function Navigation() {
+function Navigation({ count }) {
     return <nav className="seg tabs" aria-label="View">
         {[['setup', 'Setup'], ['results', 'Results']].map(([k, n]) => <a key={k} href={'#' + k} aria-current={S.view === k ? 'page' : undefined}>
             {n}
             {k === 'results' && <> <span className="n" id="nRuns">
-                {S.runs.length}
+                {count}
             </span>
             </>}
         </a>)}
@@ -1856,7 +1724,6 @@ function ThemeSelector() {
 }
 
 function HomePage() {
-    const r0 = S.runs[0];
     return <div className="vw welcome">
         <div className="wi">
             <div className="hero">
@@ -1864,9 +1731,9 @@ function HomePage() {
                     <h1>Simulate X-ray fluorescence spectra</h1>
                     <ThemeSelector />
                 </div>
-                <p className="lead">Configure an X-ray fluorescence experiment using the sample, tube and detector settings. This interface preview uses illustrative calculations; it does not run Geant4 or submit to the cluster.</p>
+                <p className="lead">Configure the sample, tube and detector, then submit a simulation to the cluster. In Results, apply detector noise to a completed run to generate its spectrum.</p>
                 <ol className="flow" aria-label="Workflow">
-                    {['Sample', 'X-ray tube', 'Detector', 'Run', 'Spectrum & peaks'].map(n => <li key={n}>
+                    {['Sample', 'X-ray tube', 'Detector', 'Run', 'Detector response'].map(n => <li key={n}>
                         <b>
                             {n}
                         </b>
@@ -1924,7 +1791,7 @@ function HomePage() {
                     </div>
                 </div>
                 <div>
-                    <div className="sec">Import settings</div>
+                    <div className="sec">Settings and results</div>
                     <div className="stack">
                         <label className="cd r2 upl">
                             <input type="file" accept=".json,application/json" id="impFile" />
@@ -1936,17 +1803,13 @@ function HomePage() {
                                 <p>Load parameters from an earlier preview.</p>
                             </span>
                         </label>
-                        {r0 && <button type="button" className="cd r2" data-reuse="">
-                            <span className="ico">
-                                <Icon name="hist" />
-                            </span>
+                        <a className="cd r2" href="#results">
+                            <span className="ico"><Icon name="hist" /></span>
                             <span className="tx">
-                                <span className="t">Reuse the last run’s parameters</span>
-                                <p>
-                                    {r0.id} · {r0.cfg.mat.n} · {r0.cfg.t.kv} kV · {evTxt(r0.ev)}
-                                </p>
+                                <span className="t">View results</span>
+                                <p>Browse completed runs and detector spectra.</p>
                             </span>
-                        </button>}
+                        </a>
                         <button type="button" className="cd r2" data-exp="">
                             <span className="ico">
                                 <Icon name="code" />
@@ -1963,11 +1826,11 @@ function HomePage() {
     </div>
 }
 
-function SetupPage() {
+function SetupPage({ count }) {
     return <div className="vw sv">
         <div className="vh">
             <h1 className="sr">Setup</h1>
-            <Navigation />
+            <Navigation count={count} />
             <Html data-d="pill" html={DV.pill()} />
         </div>
         <div className="sgrid">
@@ -2022,162 +1885,317 @@ function SetupPage() {
         </div>
     </div>
 }
-const RTABS = [['peaks', 'Peaks'], ['resp', 'Response'], ['meas', 'Measured'], ['cfg', 'Config']];
+function DetectorResponse({ run, results, noise, version }) {
+    const [error, setError] = useState('');
+    const [name, setName] = useState('');
+    const spectra = results.data ?? [];
+    const names = new Set(spectra.map(item => item.name));
+    let number = spectra.length + 1;
+    while (names.has('spectrum_' + number)) number++;
+    const suggestedName = 'spectrum_' + number;
+    const disabled = noise.busy || results.loading;
 
-function ResultDetails({ run, tab }) {
-    if (tab === 'resp') return <>
-        <p className="dv">Tube current is this run’s {run.cfg.t.ma} mA. These controls update an illustrative spectrum only.</p>
-        <div className="fl">
-            <Fields items={XB} />
-        </div>
-        <div style={{ marginTop: 12 }}>
-            <Advanced id="resp" items={XA} />
-        </div>
+    function submit(event) {
+        event.preventDefault();
+        if (disabled) return;
+        try {
+            const current = event.currentTarget.elements.current.valueAsNumber;
+            const request = noiseRequest(run.simulation_id, name || suggestedName, current, S.x);
+            if (names.has(request.file_name)) {
+                throw new Error('Choose a different name to keep the existing spectrum.');
+            }
+            setError('');
+            void noise.submit(request);
+        } catch (error) {
+            setError(error.message);
+        }
+    }
+
+    return <>
+        <form className="noise-form" onSubmit={submit}>
+            <p className="dv">Create a spectrum for {run.file_name}. Each submission uses cluster quota.</p>
+            <div className="row">
+                <label className="f">
+                    <span className="lab">Spectrum name</span>
+                    <span className="inp">
+                        <input value={name} onChange={e => setName(e.target.value)}
+                            maxLength={100} placeholder={suggestedName} />
+                    </span>
+                </label>
+                <label className="f">
+                    <span className="lab">Current (mA)</span>
+                    <span className="inp">
+                        <input name="current" type="number" step="any" min="0" required
+                            defaultValue={run.config?.xray_tube?.current_ma ?? ''} />
+                    </span>
+                </label>
+            </div>
+            <div key={version} className="noise-fields">
+                <Fields items={XB} />
+                <Advanced id="resp" items={XA} />
+            </div>
+            {error && <p className="dv request-error" role="alert">{error}</p>}
+            <button type="submit" className="btn pri" disabled={disabled}>
+                Apply detector noise
+            </button>
+        </form>
         <div className="saverow">
             <div className="inp">
                 <input id="svName" placeholder="Name this parameter set" aria-label="Parameter set name" />
             </div>
             <button type="button" className="btn" data-svsave="">Save</button>
         </div>
-        <Html
-            as="div"
-            className="chips"
-            data-d="saved"
-            html={DV.saved()}
-        />
+        <Html as="div" className="chips" data-d="saved" html={DV.saved()} />
     </>;
-    if (tab === 'meas') return <>
-        <label className="up">
-            <input type="file" id="measFile" accept=".csv,.txt,.dat" />
-            <Icon name="upload" size={14} />
-            <span>
-                {S.meas ? S.meas.name + ' · click to replace' : 'Upload measured spectrum (CSV / TXT / DAT)'}
-            </span>
-        </label>
-        <p className="dv" style={{ margin: '8px 0' }}>Two columns: energy (keV), counts. With a single column, energy is computed from channel and gain. This preview overlays data on an illustrative spectrum.</p>
-        {S.meas && <>
-            <label className="mini">
-                <input type="checkbox" data-scale="" defaultChecked={S.ui.scale} />Scale to the illustrative total counts</label>
-            <p>
-                <button type="button" className="lnk" data-measdel="">Remove measured spectrum</button>
-            </p>
-        </>}
-    </>;
-    if (tab === 'cfg') return <>
-        <div className="ch">
-            <span className="dv">Illustrative configuration used by this demo</span>
-            <button type="button" className="btn sm" data-cjson="">
-                <Icon name="copy" size={14} />Copy</button>
-        </div>
-        <pre>
-            {JSON.stringify(cfgJSON(run.cfg), null, 2)}
-        </pre>
-    </>;
-    return <Html
-        as="div"
-        className="scroll"
-        data-d="peaks"
-        html={DV.peaks()}
-    />
 }
 
-function ResultsPage() {
-    const prog = RUN ? <Html
-        as="div"
-        className="cd prog"
-        data-d="prog"
-        html={DV.prog()}
-    /> : null;
-    if (!S.runs.length) return <div className="vw sv">
-        <div className="vh">
-            <h1 className="sr">Results</h1>
-            <Navigation />
+function ConfigView({ label, config }) {
+    const json = JSON.stringify(config, null, 2);
+    return <>
+        <div className="ch">
+            <b>{label}</b>
+            <button type="button" className="btn sm" onClick={() => copy(json)}>
+                <Icon name="copy" size={14} />Copy
+            </button>
         </div>
-        {prog}
-        <div className="cd ctr">
-            <Icon name="chart" size={22} />
-            <b>
-                {RUN
-    ? 'Simulation submitted. Spectrum retrieval is not connected yet.'
-    : 'Backend spectrum retrieval is not available yet.'}
-            </b>
-            <p className="dv">
-                {RUN ? '' : 'Set parameters in the sidebar, then click Run.'}
-            </p>
+        <pre>{json}</pre>
+    </>;
+}
+
+function downloadResult(run, spectrum) {
+    const json = JSON.stringify({ simulation: run, result: spectrum.item }, null, 2);
+    const file = new Blob([json], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = `${run.simulation_id}-${spectrum.name}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function SpectrumChart({ spectrum, measured, scale }) {
+    const svg = useRef(null);
+    const [log, setLog] = useState(S.ui.log);
+    const [showBefore, setShowBefore] = useState(false);
+    useEffect(() => {
+        const { xs, ys, xmin, xmax, total } = spectrum;
+        const series = [{ xs, ys, col: 'var(--acc)', fill: 1 }];
+        if (showBefore && spectrum.before) {
+            series.push({ xs, ys: spectrum.before, col: 'var(--ok)', w: 1.2 });
+        }
+        if (measured) {
+            const sum = measured.ys.reduce((s, count, i) =>
+                measured.xs[i] >= xmin && measured.xs[i] <= xmax ? s + count : s, 0);
+            series.push({
+                xs: measured.xs,
+                ys: scale && sum > 0 ? measured.ys.map(v => v * total / sum) : measured.ys,
+                col: 'var(--ink)', w: 1.2
+            });
+        }
+        const element = svg.current;
+        const draw = () => drawSpec(element, {
+            series, xmin, xmax, log, ylab: 'Counts / channel', labels: []
+        });
+        const observer = new ResizeObserver(draw);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [spectrum, measured, scale, log, showBefore]);
+
+    return <FullscreenPanel className="cd fx spectrum-panel" label="Spectrum">{fullscreen => <>
+        <div className="ch">
+            <div className="legend">
+                <span><i style={{ background: 'var(--acc)' }} />{spectrum.name}</span>
+                {spectrum.before && <label className="mini">
+                    <input type="checkbox" checked={showBefore} onChange={e => setShowBefore(e.target.checked)} />
+                    <i style={{ background: 'var(--ok)' }} />Before noise
+                </label>}
+                {measured && <span><i style={{ background: 'var(--ink)' }} />{measured.name}</span>}
+            </div>
+            <div className="tools">
+                <label className="mini">
+                    <input type="checkbox" checked={log} onChange={e => {
+                        S.ui.log = e.target.checked;
+                        setLog(S.ui.log);
+                        save(true);
+                    }} />Log scale
+                </label>
+                <button type="button" className="btn sm" onClick={() => copy(spectrumCsv(spectrum))}>
+                    <Icon name="copy" size={14} />Copy CSV
+                </button>
+                {fullscreen}
+            </div>
         </div>
-    </div>;
-    if (S.sel >= S.runs.length) S.sel = 0;
-    calc();
-    const run = S.runs[S.sel], tab = RTABS.some(t => t[0] === S.ui.rtab) ? S.ui.rtab : 'peaks';
-    return <div className="vw sv">
+        <div className="fig spec">
+            <svg ref={svg} id="specSvg" role="img" aria-label={`Detector spectrum · ${spectrum.name}`} />
+        </div>
+    </>}</FullscreenPanel>;
+}
+
+function RunResults({ run, results, noise, version }) {
+    const [tab, setTab] = useState(S.ui.rtab === 'cfg' ? 'cfg' : 'resp');
+    const [selected, setSelected] = useState('');
+    const [measured, setMeasured] = useState(null);
+    const [scale, setScale] = useState(S.ui.scale);
+    const spectra = results.data ?? [];
+    const finished = noise.finished?.parentId === run.simulation_id ? noise.finished : null;
+    useEffect(() => { if (finished) setSelected(finished.name); }, [finished]);
+    const spectrum = spectra.find(item => item.name === selected) ?? spectra[0];
+    const missing = finished?.name && !noise.busy && !results.loading && results.data &&
+        !spectra.some(item => item.name === finished.name);
+
+    async function readMeasured(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+        try {
+            const data = parseSpec(await file.text(), spectrum?.config);
+            if (data.xs.length < 10) return toast('Not enough data rows: ' + file.name);
+            setMeasured({ name: file.name, ...data });
+        } catch {
+            toast('Unable to read the measured spectrum.');
+        }
+    }
+
+    return <>
         <div className="vh">
-            <h1 className="sr">Results</h1>
-            <Navigation />
-            <div className="inp sel rsel">
-                <select
-                    id="rselect"
-                    data-rselect=""
-                    aria-label="Choose demo run"
-                    defaultValue={S.sel}
-                >
-                    {S.runs.map((r, i) => <option value={i} key={r.id}>
-                        {r.id} · {r.cfg.mat.n} · {r.cfg.t.kv} kV</option>)}
+            {spectrum && <div className="inp sel rsel">
+                <select aria-label="Choose detector spectrum" value={spectrum.name}
+                    onChange={e => setSelected(e.target.value)}>
+                    {spectra.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
                 </select>
-            </div>
+            </div>}
             <span className="rmeta mono">
-                {evTxt(run.ev)} · demo #{run.job}
-                {run.date ? ' · ' + run.date : ''}
+                Job #{run.slurm_job_id} · {run.beam_on?.toLocaleString()} events · {duration(run.total_elapsed_time)}
+                {run.submitted_at ? ' · ' + new Date(run.submitted_at * 1000).toLocaleString() : ''}
             </span>
+            {results.loading && <span className="dv" role="status">Loading spectra…</span>}
         </div>
-        {prog}
-        <Html
-            as="div"
-            className="figs"
-            data-d="figs"
-            html={DV.figs()}
-        />
+        {missing && <p className="dv" role="status">
+            The job is no longer active. {finished.name} hasn’t appeared in completed spectra yet.
+        </p>}
+        {spectrum && <div className="figs">
+            {[
+                [spectrum.total.toLocaleString(), 'Total counts'],
+                [spectrum.rate == null ? '—' : cnt(spectrum.rate) + ' cps', 'Count rate'],
+                [spectrum.liveTime == null ? '—' : spectrum.liveTime + ' s', 'Live time'],
+                [spectrum.xs.length, 'Channels'],
+                [cnt(spectrum.maximum), 'Max counts / channel']
+            ].map(([value, label]) => <div key={label}><b title={String(value)}>{value}</b><span>{label}</span></div>)}
+        </div>}
         <div className="rgrid">
-            <div className="cd fx">
-                <div className="ch">
-                    <Html
-                        as="div"
-                        className="legend"
-                        data-d="legend"
-                        html={DV.legend()}
-                    />
-                    <div className="tools">
-                        <label className="mini">
-                            <input type="checkbox" data-log="" defaultChecked={S.ui.log} />Log scale</label>
-                        <button type="button" className="btn sm" data-csv="">
-                            <Icon name="copy" size={14} />Copy demo CSV</button>
-                    </div>
-                </div>
-                <div className="fig spec">
-                    <svg id="specSvg" role="img" aria-label="Illustrative spectrum" />
-                </div>
-            </div>
+            {spectrum ? <SpectrumChart spectrum={spectrum} measured={measured} scale={scale} /> :
+                <div className="cd ctr" role="status">
+                    <Icon name="chart" size={22} />
+                    {results.error ? <>
+                        <b>Couldn’t load spectra</b>
+                        <p className="dv">{results.error}</p>
+                        <button className="btn sm" onClick={results.refresh}>Retry spectra</button>
+                    </> : !results.loading && <>
+                        <b>No completed spectra for this simulation</b>
+                        <p className="dv">Use the Response tab to apply detector noise.</p>
+                    </>}
+                </div>}
             <div className="cd rside">
                 <div className="seg" role="group" aria-label="Result details">
-                    {RTABS.map(([k, n]) => <button
-                        key={k}
-                        type="button"
-                        data-rtab={k}
-                        aria-pressed={k === tab}
-                    >
-                        {n}
-                    </button>)}
+                    {[['resp', 'Response'], ['meas', 'Measured'], ['cfg', 'Config']].map(([key, label]) =>
+                        <button key={key} type="button" aria-pressed={tab === key}
+                            onClick={() => { setTab(key); S.ui.rtab = key; save(true); }}>
+                            {label}
+                        </button>)}
                 </div>
                 <div className="rbody">
-                    <ResultDetails run={run} tab={tab} />
+                    <div hidden={tab !== 'resp'}>
+                        <DetectorResponse run={run} results={results} noise={noise} version={version} />
+                    </div>
+                    {tab === 'meas' && <>
+                        <label className="up">
+                            <input type="file" id="measFile" accept=".csv,.txt,.dat" onChange={readMeasured} />
+                            <Icon name="upload" size={14} />
+                            <span>{measured ? measured.name + ' · click to replace' : 'Upload measured spectrum'}</span>
+                        </label>
+                        <p className="dv">Use CSV, TXT or DAT with energy (keV) and counts. A single column uses the detector gain and offset.</p>
+                        {measured && <>
+                            <label className="mini">
+                                <input type="checkbox" checked={scale} onChange={e => {
+                                    S.ui.scale = e.target.checked;
+                                    setScale(S.ui.scale);
+                                    save(true);
+                                }} />Scale to simulated total counts
+                            </label>
+                            <button className="lnk" onClick={() => setMeasured(null)}>Remove measured spectrum</button>
+                        </>}
+                    </>}
+                    {tab === 'cfg' && <>
+                        {spectrum && <div className="ch">
+                            <button type="button" className="btn sm" onClick={() => downloadResult(run, spectrum)}>
+                                Download result JSON
+                            </button>
+                        </div>}
+                        {spectrum?.config && <ConfigView label="Detector response" config={spectrum.config} />}
+                        {run.config && <ConfigView label="Simulation" config={run.config} />}
+                    </>}
                 </div>
             </div>
         </div>
-    </div>
+    </>;
+}
+
+function ResultsPage({ history, noise, version }) {
+    const { runs, run, loading, error, missingJob } = history;
+    const results = useSpectra(run?.simulation_id ?? null, noise.finished);
+
+    function refresh() {
+        refreshQuota();
+        history.refresh();
+        if (run) results.refresh();
+        if (noise.retry) noise.check();
+    }
+
+    return <div className="vw sv results-view">
+        <div className="vh">
+            <h1 className="sr">Results</h1>
+            <Navigation count={runs.length} />
+            {run && <div className="inp sel rsel">
+                <select id="rselect" aria-label="Choose completed simulation" value={run.simulation_id}
+                    onChange={e => history.select(Number(e.target.value))}>
+                    {runs.map(r => <option key={r.simulation_id} value={r.simulation_id}>
+                        {r.file_name} · #{r.slurm_job_id}
+                    </option>)}
+                </select>
+            </div>}
+            <button type="button" className="btn sm sp" disabled={loading} onClick={refresh}>
+                {loading ? 'Loading runs…' : 'Refresh results'}
+            </button>
+        </div>
+        {RUN && <Html as="div" className="cd prog" data-d="prog" html={DV.prog()} />}
+        {missingJob && <p className="dv" role="status">
+            Job {missingJob} is inactive and isn’t listed as completed. Refresh to check again.
+        </p>}
+        {noise.message && <div className="cd ch" role="status">
+            <span>{noise.message}</span>
+            {noise.retry && <button className="btn sm" onClick={noise.check}>Check noise job</button>}
+        </div>}
+        {run ? <RunResults key={run.simulation_id} run={run} results={results} noise={noise} version={version} />
+            : <div className="cd ctr" role="status">
+                <Icon name="chart" size={22} />
+                <b>{error ? 'Couldn’t load completed simulations' :
+                    loading ? 'Loading completed simulations…' : 'No completed simulations yet'}</b>
+                <p className="dv">{error || (!loading && (RUN
+                    ? 'Your simulation will appear here if it completes successfully.'
+                    : 'Set parameters in the sidebar, then click Run.'))}</p>
+            </div>}
+    </div>;
+}
+
+function MainView({ view, version }) {
+    const history = useCompletedSimulations();
+    const noise = useDetectorNoise();
+    if (view === 'results') return <ResultsPage history={history} noise={noise} version={version} />;
+    if (view === 'setup') return <SetupPage key={version} count={history.runs.length} />;
+    return <HomePage key={version} />;
 }
 
 function renderMain() {
     viewRoot ||= createRoot($('#view'));
-    flushSync(() => viewRoot.render(S.view === 'results' ? <ResultsPage key={++renderVersion} /> : S.view === 'setup' ? <SetupPage key={++renderVersion} /> : <HomePage key={++renderVersion} />));
+    flushSync(() => viewRoot.render(<MainView view={S.view} version={++renderVersion} />));
     drawGeo();
     drawCharts();
 }
@@ -2186,30 +2204,6 @@ const renderAll = () => {
     renderMain();
     renderFoot()
 };
-
-function calc() {
-    const run = S.runs[S.sel];
-    if (!run) {
-        cur = null;
-        return
-    }
-    cur = buildSpec(run.cfg, S.x, run.job);
-    if (S.meas) {
-        let ys = S.meas.ys;
-        if (S.ui.scale) {
-            let a = 0, b = 0;
-            cur.xs.forEach((e, i) => {
-                if (e <= cur.xmax) a += cur.ys[i]
-            });
-            S.meas.xs.forEach((e, i) => {
-                if (e <= cur.xmax) b += ys[i]
-            });
-            const k = b ? a / b : 1;
-            ys = ys.map(v => v * k)
-        }
-        cur.mx = { xs: S.meas.xs, ys }
-    }
-}
 
 function updDerived() {
     const cs = checks();
@@ -2241,7 +2235,7 @@ function drawSpec(svg, o) {
     if (!W || !H) return;
     const sm = W < 520, ml = sm ? 46 : 58, mr = 14, mt = o.labels.length ? 40 : 24, mb = 40, pw = W - ml - mr, ph = H - mt - mb;
     let ym = 0;
-    for (const s of o.series) for (let i = 0; i < s.xs.length; i++)if (s.xs[i] <= o.xmax && s.ys[i] > ym) ym = s.ys[i];
+    for (const s of o.series) for (let i = 0; i < s.xs.length; i++)if (s.xs[i] >= (o.xmin ?? 0) && s.xs[i] <= o.xmax && s.ys[i] > ym) ym = s.ys[i];
     if (!(ym > 0)) ym = 1;
     let Y, yt = [];
     if (o.log) {
@@ -2254,14 +2248,16 @@ function drawSpec(svg, o) {
         Y = v => mt + ph * (1 - v / top);
         for (let i = 0; i * st <= top * 1.0001; i++)yt.push(i * st)
     }
-    const X = e => ml + pw * Math.max(0, Math.min(e, o.xmax)) / o.xmax;
+    const xmin = o.xmin ?? 0;
+    const span = o.xmax - xmin;
+    const X = e => ml + pw * (e - xmin) / span;
     let g = `<text x="4" y="14" class="tk">${o.ylab}</text>`;
     for (const v of yt) {
         const y = Y(v).toFixed(1);
         g += `<line x1="${ml}" x2="${W - mr}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${ml - 8}" y="${y}" text-anchor="end" dominant-baseline="middle" class="tk">${cnt(v)}</text>`
     }
-    const xs = nice(o.xmax / (sm ? 4 : 8));
-    for (let i = 0; i * xs <= o.xmax + 1e-9; i++) {
+    const xs = nice(span / (sm ? 4 : 8));
+    for (let i = Math.ceil(xmin / xs); i * xs <= o.xmax + 1e-9; i++) {
         const x = X(i * xs).toFixed(1);
         g += `<line x1="${x}" x2="${x}" y1="${mt + ph}" y2="${mt + ph + 5}" stroke="var(--mute)"/><text x="${x}" y="${mt + ph + 20}" text-anchor="middle" class="tk">${+(i * xs).toFixed(2)}</text>`
     }
@@ -2278,7 +2274,7 @@ function drawSpec(svg, o) {
         let d = '', x0 = null, x1 = 0;
         for (let i = 0; i < s.xs.length; i++) {
             const e = s.xs[i];
-            if (e < 0 || e > o.xmax) continue;
+            if (e < xmin || e > o.xmax) continue;
             const x = X(e);
             if (x0 === null) x0 = x;
             x1 = x;
@@ -2331,29 +2327,6 @@ function drawCharts() {
             ylab: 'Relative intensity',
             labels: [],
             vl: exList(c.mat).map(e => ({ e: e.edge, tx: `${e.el} ${e.sh} edge` }))
-        })
-    }
-    const sp = $('#specSvg');
-    if (sp && cur) {
-        const series = [{
-            xs: cur.xs,
-            ys: cur.ys,
-            col: 'var(--acc)',
-            fill: 1
-        }];
-        if (cur.mx) series.push({
-            xs: cur.mx.xs,
-            ys: cur.mx.ys,
-            col: 'var(--ink)',
-            w: 1.2
-        });
-        const labels = cur.lines.filter(l => l.E < cur.xmax && l.a > cur.big.a * (S.ui.log ? 3e-4 : .03)).sort((a, b) => b.a - a.a).slice(0, 7).map(l => ({ e: l.E, tx: l.k === 'Compton scatter' ? l.lb + ' Compton' : l.lb }));
-        drawSpec(sp, {
-            series,
-            xmax: cur.xmax,
-            log: S.ui.log,
-            ylab: 'Counts / channel',
-            labels
         })
     }
 }
@@ -2556,7 +2529,7 @@ const IMAP = [
 
 function save(quiet) {
     try {
-        localStorage.setItem(KEY, JSON.stringify({ ...S, meas: null }))
+        localStorage.setItem(KEY, JSON.stringify(S))
     } catch (e) { }
     if (!quiet) {
         const d = new Date();
@@ -2602,7 +2575,6 @@ function toSetup() {
 function changed(re) {
     save();
     const sw = SIDE && toSetup();
-    if (S.view === 'results') calc();
     if (re) keepFocus(renderAll); else {
         if (sw) renderMain();
         updDerived();
@@ -2719,17 +2691,10 @@ function monitorSimulation() {
             RUN = null;
             stopWatching = null;
 
-            runMessage =
-                `Job ${jobId} is no longer active. ` +
-                `Final status is not available yet.`;
-
+            runMessage = 'Ready to submit simulation';
             tick();
-
-            if (S.view === 'results') {
-                renderMain();
-            }
-
-            toast(runMessage);
+            simulationInactive(jobId);
+            if (S.view === 'results') renderMain();
 
             // Another active job may exist.
             if (result.active) {
@@ -2940,6 +2905,7 @@ async function runStart() {
 
         toast(runMessage);
 
+        if (error.status === 403) refreshQuota();
         if (error.status === 409) {
             void restoreActiveSimulation();
         }
@@ -3040,17 +3006,6 @@ function onInput(e) {
         $('#drSum').innerHTML = sumTxt();
         return
     }
-    if ('log' in d) {
-        S.ui.log = el.checked;
-        save(true);
-        return drawCharts()
-    }
-    if ('scale' in d) {
-        S.ui.scale = el.checked;
-        calc();
-        updDerived();
-        return drawCharts()
-    }
 }
 
 function onClick(e) {
@@ -3073,27 +3028,6 @@ function onClick(e) {
         toSetup();
         changed(true);
         return toast(`Loaded example “${x.n}”. Check the parameters, then click Run`)
-    }
-    if ('reuse' in d) {
-        const r = S.runs[0];
-        if (!r) return;
-        for (const g of ['s', 't', 'd', 'p', 'r']) Object.assign(S[g], clone(r.cfg[g]));
-        normalizeMaterialState(S);
-        S.ui.matEdit = false;
-        toSetup();
-        changed(true);
-        return toast(`Reused parameters from ${r.id}`)
-    }
-    if (d.rtab) {
-        S.ui.rtab = d.rtab;
-        save(true);
-        return keepFocus(renderMain)
-    }
-    if (d.open) {
-        S.sel = +d.open;
-        save(true);
-        location.hash = 'results';
-        return
     }
     if ('exp' in d) return copy(JSON.stringify(cfgJSON(snap(S)), null, 2));
     if (d.themeSet) {
@@ -3170,10 +3104,6 @@ function onClick(e) {
         toast('Recommended physics restored');
         return changed(true)
     }
-    if (d.rsel) {
-        S.sel = +d.rsel;
-        return changed(true)
-    }
     if ('svsave' in d) {
         const nm = $('#svName').value.trim() || 'Set ' + (S.saved.length + 1);
         S.saved.push({ name: nm, x: clone(S.x) });
@@ -3185,15 +3115,9 @@ function onClick(e) {
         toast('Loaded: ' + S.saved[+d.svload].name);
         return changed(true)
     }
-    if ('csv' in d) return cur && copy('energy_keV,illustrative_counts\n' + cur.xs.map((e, i) => e.toFixed(4) + ',' + cur.ys[i]).join('\n'));
-    if ('cjson' in d) return copy(JSON.stringify(cfgJSON(S.runs[S.sel].cfg), null, 2));
-    if ('measdel' in d) {
-        S.meas = null;
-        return changed(true)
-    }
 }
 
-function parseSpec(t) {
+function parseSpec(t, config) {
     const xs = [], ys = [];
     let one = 0;
     for (const line of t.split(/\r?\n/)) {
@@ -3210,7 +3134,9 @@ function parseSpec(t) {
         }
     }
     if (one > xs.length / 2) {
-        for (let i = 0; i < xs.length; i++)xs[i] = S.x.zero + (i + .5) * S.x.gain
+        const zero = config?.detector_zero_offset ?? S.x.zero;
+        const gain = config?.detector_gain_kev ?? S.x.gain;
+        for (let i = 0; i < xs.length; i++) xs[i] = zero + (i + .5) * gain;
     }
     else {
         for (let i = xs.length - 1; i >= 0; i--)if (!Number.isFinite(xs[i])) {
@@ -3288,21 +3214,10 @@ function onChange(e) {
         el.value = materialLabel(get(el.dataset.li)[+el.dataset.i].m);
         return;
     }
-    if ('rselect' in el.dataset) {
-        S.sel = +el.value;
-        return changed(true)
-    }
     if (el.dataset.file) {
         set(el.dataset.file, f ? f.name : '');
         return changed(true)
     }
-    if (el.id === 'measFile' && f) f.text().then(t => {
-        const r = parseSpec(t);
-        if (r.xs.length < 10) return toast('Not enough data rows: ' + f.name);
-        S.meas = { name: f.name, ...r };
-        changed(true);
-        toast(`Loaded ${f.name} (${r.xs.length} rows)`)
-    });
     if (el.id === 'impFile') {
         el.value = '';
         if (f) importCfg(f)
@@ -3562,13 +3477,10 @@ function bind() {
     };
     $('#rstYes').onclick = () => {
         const keep = {
-            runs: S.runs,
-            quota: S.quota,
             mats: S.mats,
             saved: S.saved,
             ui: S.ui,
-            view: S.view,
-            sel: S.sel
+            view: S.view
         };
         S = Object.assign(fresh(), keep);
         S.ui.matEdit = false;
@@ -3622,17 +3534,13 @@ export function startPrototype(data) {
     S = fresh();
     if (d && d.s) {
         for (const g of ['s', 't', 'd', 'r', 'p', 'x']) Object.assign(S[g], d[g] || {});
-        for (const k of ['mats', 'quota', 'runs', 'sel', 'saved']) if (d[k] !== undefined) S[k] = d[k];
+        for (const k of ['mats', 'saved']) if (d[k] !== undefined) S[k] = d[k];
         const ui = d.ui || {};
         Object.assign(S.ui, ui, { grp: { ...S.ui.grp }, open: { ...(ui.open || {}) } });
         S.ui.matEdit = false;
         S.ui.focus = null
     }
     normalizeMaterialState(S);
-    S.runs = [];
-S.sel = 0;
-    calib();
-
     document.querySelectorAll('[data-ic]').forEach(n => {
         n.innerHTML = ic(n.dataset.ic, +n.dataset.s || 16)
     });
